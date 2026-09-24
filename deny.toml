@@ -1,0 +1,33 @@
+# cargo-deny policy. Run `cargo deny check`.
+#
+# dflog is MIT OR Apache-2.0 (see LICENSING.md), so dependencies must be
+# permissive: no copyleft may be forced on downstream users. Crates that
+# offer a copyleft license only as an alternative to MIT/Apache are fine;
+# cargo-deny picks the permitted option.
+
+[graph]
+# The parquet exporter is behind a feature; its arrow tree is checked too.
+all-features = true
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    # tiny-keccak via ahash, in the arrow tree behind the parquet feature.
+    "CC0-1.0",
+]
+# Our own crates carry the workspace license.
+private = { ignore = true }
+
+[bans]
+# The arrow tree pulls a few transitive duplicates; report them without
+# failing the check.
+multiple-versions = "warn"
+
+[advisories]
+yanked = "deny"

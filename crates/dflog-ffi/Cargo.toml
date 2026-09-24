@@ -1,0 +1,21 @@
+[package]
+name = "dflog-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "C ABI for dflog, for embedding the parser in non-Rust hosts"
+# A cdylib is built and shipped per host, not fetched from crates.io.
+publish = false
+
+[lib]
+name = "dflog_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+dflog.workspace = true
+
+[lints]
+workspace = true

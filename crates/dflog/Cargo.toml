@@ -1,0 +1,17 @@
+[package]
+name = "dflog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ArduPilot dataflash (.bin) log parsing and indexing"
+keywords = ["ardupilot", "dataflash", "log", "parser"]
+categories = ["parser-implementations", "aerospace::drones"]
+
+[dependencies]
+memmap2 = "0.9.11"
+
+[lints]
+workspace = true
