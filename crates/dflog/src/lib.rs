@@ -45,7 +45,7 @@ pub const HEAD_BYTE2: u8 = 0x95;
 pub const FMT_TYPE: u8 = 0x80;
 /// `FMT` payload: type(1) + length(1) + name(4) + format(16) + labels(64)
 pub const FMT_PAYLOAD_LEN: usize = 86;
-const HEADER_LEN: usize = 3;
+pub(crate) const HEADER_LEN: usize = 3;
 
 /// Size in bytes of one field of the given format character; None for a
 /// character the format does not define.
@@ -114,8 +114,16 @@ impl FmtDef {
         self.length.saturating_sub(HEADER_LEN)
     }
 
+    /// Whether an accepted definition replaces the one in effect for its
+    /// type. The layout of `FMT` itself is fixed by the format, so a `FMT`
+    /// describing type 128 never does. The scan and the renderer's replay of
+    /// the `FMT` records both apply this rule.
+    pub(crate) fn takes_effect(&self) -> bool {
+        self.id != FMT_TYPE
+    }
+
     /// Parse a `FMT` payload; None when the definition is not usable.
-    fn parse(payload: &[u8; FMT_PAYLOAD_LEN]) -> Option<FmtDef> {
+    pub(crate) fn parse(payload: &[u8; FMT_PAYLOAD_LEN]) -> Option<FmtDef> {
         let length = payload[1] as usize;
         let format = ascii_trim_nul(&payload[6..22]);
         let mut fields_len = 0usize;
@@ -216,17 +224,17 @@ pub fn scan(data: &[u8]) -> Scan {
         if msg_type == FMT_TYPE {
             let payload: &[u8; FMT_PAYLOAD_LEN] = payload.try_into().expect("FMT payload length");
             match FmtDef::parse(payload) {
-                // the layout of FMT itself is fixed by the format; the log's
-                // own description of it is fine as long as it agrees
-                Some(def) if def.id == FMT_TYPE => {
+                Some(def) if def.takes_effect() => {
+                    payload_lens[def.id as usize] = Some(def.payload_len());
+                    out.accept(def);
+                }
+                // the log's own description of FMT is fine as long as it
+                // agrees with the built-in one
+                Some(def) => {
                     let built_in = FmtDef::fmt_message();
                     if def.length != built_in.length || def.format != built_in.format {
                         out.stats.rejected_fmts += 1;
                     }
-                }
-                Some(def) => {
-                    payload_lens[def.id as usize] = Some(def.payload_len());
-                    out.accept(def);
                 }
                 None => out.stats.rejected_fmts += 1,
             }

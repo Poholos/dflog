@@ -3,9 +3,10 @@
 //! and there compare equal. `M` fields render as the raw mode number; a
 //! ground station with the vehicle's mode table substitutes names.
 //!
-//! - one pass with the same resync state machine as the index scan, learning
-//!   FMT progressively; records of a type whose FMT has not been seen yet
-//!   produce no output and are rescanned mid-payload
+//! - the records come from the index scan; each renders with the `FMT`
+//!   definition in effect where it sits in the log, so a type redefined
+//!   mid-log renders its earlier records with the earlier layout
+//! - every `FMT` record renders as written, accepted or not
 //! - numbers format like .NET Framework's invariant-culture `ToString()`:
 //!   integers plainly; float via "G7", double (and the c/C/e/E/L scaled
 //!   fields) via "G15" - fixed notation unless the decimal exponent is < -4
@@ -13,21 +14,17 @@
 //! - `n`/`N` strings map non-ASCII bytes to '?' (ASCIIEncoding) and trim NULs
 //! - `Z` additionally escapes backslash, \n, \r, \t and control chars as \xHH
 //! - `a` renders as "[s0 s1 ... s31]"
-//! - an unknown format char contributes an empty field and advances zero
-//!   bytes
 
 use std::io::{self, Write};
 
-use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, HEAD_BYTE1, HEAD_BYTE2};
+use crate::{FmtDef, ScanStats, FMT_PAYLOAD_LEN, FMT_TYPE, HEADER_LEN};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderStats {
+    /// lines written
     pub records: u64,
-    pub dropped: u64,
-}
-
-fn field_size(code: u8) -> usize {
-    crate::field_size(code).unwrap_or(0)
+    /// what the index scan saw besides the records it indexed
+    pub scan: ScanStats,
 }
 
 /// lay out a trimmed significant-digit string under the .NET "G" rules:
@@ -209,16 +206,14 @@ fn ascii_lossy_trim(bytes: &[u8]) -> String {
     mapped.trim_matches('\0').to_string()
 }
 
-/// None when the trimmed string is empty, which drops the whole record line
-fn escape_z(bytes: &[u8]) -> Option<String> {
+/// `Z` text: ASCII with backslash, \n, \r, \t and the remaining control
+/// characters escaped; empty when the field holds only NULs
+fn escape_z(bytes: &[u8]) -> String {
     let s = ascii_lossy_trim(bytes);
     let s = s.replace('\\', "\\\\");
     let s = s.replace('\n', "\\n");
     let s = s.replace('\r', "\\r");
     let s = s.replace('\t', "\\t");
-    if s.is_empty() {
-        return None;
-    }
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if (c as u32) < 32 || (c as u32) > 127 {
@@ -227,24 +222,14 @@ fn escape_z(bytes: &[u8]) -> Option<String> {
             out.push(c);
         }
     }
-    Some(out)
+    out
 }
 
-/// stack-only zero-padded field bytes (fields are at most 64 bytes)
-fn zero_padded(payload: &[u8], at: usize, len: usize) -> [u8; 64] {
-    let mut buf = [0u8; 64];
-    if at < payload.len() {
-        let take = len.min(payload.len() - at).min(64);
-        buf[..take].copy_from_slice(&payload[at..at + take]);
-    }
-    buf
-}
-
-/// false = the whole record line must be dropped (empty-Z quirk)
-fn render_field(code: u8, payload: &[u8], at: usize, out: &mut String) -> bool {
+/// Render one field. `b` holds exactly the field's bytes, so every arm
+/// reads within it: an accepted `FMT` has only known format characters.
+fn render_field(code: u8, b: &[u8], out: &mut String) {
     use std::fmt::Write;
 
-    let b = zero_padded(payload, at, field_size(code).max(1));
     match code {
         b'b' => write!(out, "{}", b[0] as i8).unwrap(),
         b'B' | b'M' => write!(out, "{}", b[0]).unwrap(),
@@ -284,12 +269,8 @@ fn render_field(code: u8, payload: &[u8], at: usize, out: &mut String) -> bool {
             i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 10000000.0,
             15,
         )),
-        b'n' => out.push_str(&ascii_lossy_trim(&b[..4])),
-        b'N' => out.push_str(&ascii_lossy_trim(&b[..16])),
-        b'Z' => match escape_z(&b[..64]) {
-            Some(s) => out.push_str(&s),
-            None => return false,
-        },
+        b'n' | b'N' => out.push_str(&ascii_lossy_trim(b)),
+        b'Z' => out.push_str(&escape_z(b)),
         b'a' => {
             out.push('[');
             for (i, pair) in b.as_chunks::<2>().0.iter().enumerate() {
@@ -300,121 +281,100 @@ fn render_field(code: u8, payload: &[u8], at: usize, out: &mut String) -> bool {
             }
             out.push(']');
         }
-        _ => {} // unknown code: empty field, zero bytes consumed
+        // not reachable through an accepted FMT
+        _ => {}
+    }
+}
+
+/// the `FMT` line, from the record's own bytes
+fn render_fmt(payload: &[u8; FMT_PAYLOAD_LEN], line: &mut String) {
+    line.push_str("FMT, ");
+    line.push_str(&payload[0].to_string());
+    line.push_str(", ");
+    line.push_str(&payload[1].to_string());
+    line.push_str(", ");
+    line.push_str(&ascii_lossy_trim(&payload[2..6]));
+    line.push_str(", ");
+    line.push_str(&ascii_lossy_trim(&payload[6..22]));
+    line.push_str(", ");
+    line.push_str(&ascii_lossy_trim(&payload[22..86]));
+}
+
+/// the data record line: name, then one field per format character
+fn render_record(def: &FmtDef, payload: &[u8], line: &mut String) {
+    line.push_str(&def.name);
+    let mut at = 0usize;
+    for code in def.format.bytes() {
+        line.push_str(", ");
+        let size = crate::field_size(code).unwrap_or(0);
+        render_field(code, &payload[at..at + size], line);
+        at += size;
+    }
+}
+
+/// The definitions in effect so far, replayed from the `FMT` records in
+/// index order so each record renders with the layout it was written in.
+/// Replaying the scan's own rule keeps the two in step; a test checks that
+/// the replay ends where the scan did.
+struct Definitions(Vec<Option<FmtDef>>);
+
+impl Definitions {
+    fn new() -> Definitions {
+        let mut table = vec![None; 256];
+        table[FMT_TYPE as usize] = Some(FmtDef::fmt_message());
+        Definitions(table)
     }
 
-    true
-}
-
-#[derive(Clone, Default)]
-struct FmtEntry {
-    length: usize,
-    name: String,
-    format: Vec<u8>,
-}
-
-/// One-pass conversion of a binary log to the ConvertBin text form.
-pub fn convert<W: Write>(data: &[u8], out: &mut W) -> io::Result<RenderStats> {
-    let mut fmts: Vec<FmtEntry> = vec![FmtEntry::default(); 256];
-    let mut stats = RenderStats {
-        records: 0,
-        dropped: 0,
-    };
-    let len = data.len();
-    let mut pos = 0usize;
-    let mut line = String::new();
-
-    let mut step = 0u8;
-    while pos < len {
-        let b = data[pos];
-        pos += 1;
-        match step {
-            0 => {
-                if b == HEAD_BYTE1 {
-                    step = 1;
-                }
-            }
-            1 => {
-                step = if b == HEAD_BYTE2 { 2 } else { 0 };
-            }
-            _ => {
-                step = 0;
-                if b == FMT_TYPE {
-                    let take = FMT_PAYLOAD_LEN.min(len - pos);
-                    let mut payload = [0u8; FMT_PAYLOAD_LEN];
-                    payload[..take].copy_from_slice(&data[pos..pos + take]);
-                    pos += take;
-
-                    let entry = FmtEntry {
-                        length: payload[1] as usize,
-                        name: ascii_lossy_trim(&payload[2..6]),
-                        format: ascii_lossy_trim(&payload[6..22]).into_bytes(),
-                    };
-                    fmts[payload[0] as usize] = entry;
-
-                    line.clear();
-                    line.push_str("FMT, ");
-                    line.push_str(&payload[0].to_string());
-                    line.push_str(", ");
-                    line.push_str(&payload[1].to_string());
-                    line.push_str(", ");
-                    line.push_str(&ascii_lossy_trim(&payload[2..6]));
-                    line.push_str(", ");
-                    line.push_str(&ascii_lossy_trim(&payload[6..22]));
-                    line.push_str(", ");
-                    line.push_str(&ascii_lossy_trim(&payload[22..86]));
-                    line.push_str("\r\n");
-                    out.write_all(line.as_bytes())?;
-                    stats.records += 1;
-                } else {
-                    let fmt = &fmts[b as usize];
-                    if fmt.length == 0 {
-                        // unknown type: no output, rescan inside its payload
-                        stats.dropped += 1;
-                        continue;
-                    }
-                    if fmt.length < 3 {
-                        // no room for a header in the declared length: record dropped
-                        stats.dropped += 1;
-                        continue;
-                    }
-
-                    let size = fmt.length - 3;
-                    let take = size.min(len - pos);
-                    let payload = &data[pos..pos + take];
-                    pos += take;
-
-                    line.clear();
-                    line.push_str(&fmt.name);
-                    let mut at = 0usize;
-                    let mut ok = true;
-                    for &code in &fmt.format {
-                        line.push_str(", ");
-                        if !render_field(code, payload, at, &mut line) {
-                            ok = false;
-                            break;
-                        }
-                        at += field_size(code);
-                    }
-
-                    if ok {
-                        line.push_str("\r\n");
-                        out.write_all(line.as_bytes())?;
-                        stats.records += 1;
-                    } else {
-                        stats.dropped += 1;
-                    }
-                }
-            }
+    fn learn(&mut self, payload: &[u8; FMT_PAYLOAD_LEN]) {
+        if let Some(def) = FmtDef::parse(payload).filter(FmtDef::takes_effect) {
+            let id = def.id as usize;
+            self.0[id] = Some(def);
         }
     }
 
-    Ok(stats)
+    fn get(&self, id: u8) -> Option<&FmtDef> {
+        self.0[id as usize].as_ref()
+    }
+}
+
+/// Convert a binary log to its text form: one line per indexed record,
+/// CRLF-terminated.
+pub fn convert<W: Write>(data: &[u8], out: &mut W) -> io::Result<RenderStats> {
+    let scan = crate::scan(data);
+    let mut defs = Definitions::new();
+
+    let mut records = 0u64;
+    let mut line = String::new();
+    for (&offset, &msg_type) in scan.index.offsets.iter().zip(&scan.index.types) {
+        let start = offset as usize + HEADER_LEN;
+        line.clear();
+        if msg_type == FMT_TYPE {
+            let payload: &[u8; FMT_PAYLOAD_LEN] = data[start..start + FMT_PAYLOAD_LEN]
+                .try_into()
+                .expect("FMT payload length");
+            render_fmt(payload, &mut line);
+            defs.learn(payload);
+        } else {
+            let def = defs
+                .get(msg_type)
+                .expect("indexed records have a definition");
+            render_record(def, &data[start..start + def.payload_len()], &mut line);
+        }
+        line.push_str("\r\n");
+        out.write_all(line.as_bytes())?;
+        records += 1;
+    }
+
+    Ok(RenderStats {
+        records,
+        scan: scan.stats,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{concat, fmt, fmt_record, record};
 
     #[test]
     fn g_format_basics() {
@@ -504,13 +464,161 @@ mod tests {
     fn z_escaping() {
         let mut bytes = [0u8; 64];
         bytes[..7].copy_from_slice(b"a\\b\nc\td");
-        assert_eq!(escape_z(&bytes).as_deref(), Some("a\\\\b\\nc\\td"));
+        assert_eq!(escape_z(&bytes), "a\\\\b\\nc\\td");
         let mut ctrl = [0u8; 64];
         ctrl[0] = b'x';
         ctrl[1] = 0x1B;
         ctrl[2] = b'y';
-        assert_eq!(escape_z(&ctrl).as_deref(), Some("x\\x1By"));
-        // empty after trim: the record line is dropped
-        assert_eq!(escape_z(&[0u8; 64]), None);
+        assert_eq!(escape_z(&ctrl), "x\\x1By");
+        assert_eq!(escape_z(&[0u8; 64]), "");
+    }
+
+    fn convert_to_string(data: &[u8]) -> (String, RenderStats) {
+        let mut out = Vec::new();
+        let stats = convert(data, &mut out).unwrap();
+        (String::from_utf8(out).unwrap(), stats)
+    }
+
+    fn z_field(text: &str) -> [u8; 64] {
+        let mut z = [0u8; 64];
+        z[..text.len()].copy_from_slice(text.as_bytes());
+        z
+    }
+
+    #[test]
+    fn renders_one_line_per_record_with_crlf() {
+        let mut payload = vec![7u8, 0xFE, 0xFF];
+        payload.extend_from_slice(&1.5f32.to_le_bytes());
+        let data = concat(&[fmt(1, "AAA", "Bhf", "A,B,C"), record(1, &payload)]);
+        let (text, stats) = convert_to_string(&data);
+        assert_eq!(text, "FMT, 1, 10, AAA, Bhf, A,B,C\r\nAAA, 7, -2, 1.5\r\n");
+        assert_eq!(stats.records, 2);
+        assert_eq!(stats.scan, ScanStats::default());
+    }
+
+    #[test]
+    fn an_empty_z_field_renders_empty() {
+        let data = concat(&[
+            fmt(1, "MSG", "BZ", "A,Message"),
+            record(1, &concat(&[vec![1], z_field("").to_vec()])),
+            record(1, &concat(&[vec![2], z_field("hi\tthere").to_vec()])),
+        ]);
+        let (text, stats) = convert_to_string(&data);
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(lines[1], "MSG, 1, ");
+        assert_eq!(lines[2], "MSG, 2, hi\\tthere");
+        assert_eq!(stats.records, 3);
+    }
+
+    #[test]
+    fn a_record_renders_with_the_definition_in_effect_where_it_sits() {
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            record(1, &[5]),
+            fmt(1, "BBB", "H", "B"),
+            record(1, &[5, 1]),
+        ]);
+        let (text, _) = convert_to_string(&data);
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(lines[1], "AAA, 5");
+        assert_eq!(lines[3], "BBB, 261");
+    }
+
+    #[test]
+    fn a_rejected_fmt_renders_as_written_but_defines_nothing() {
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            // declares length 9 for a one-byte field: rejected by the scan
+            fmt_record(1, 9, "BAD", "B", "A"),
+            record(1, &[5]),
+        ]);
+        let (text, stats) = convert_to_string(&data);
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(lines[1], "FMT, 1, 9, BAD, B, A");
+        assert_eq!(lines[2], "AAA, 5");
+        assert_eq!(stats.scan.rejected_fmts, 1);
+    }
+
+    #[test]
+    fn a_fmt_redefining_fmt_renders_but_changes_nothing() {
+        let data = concat(&[
+            fmt_record(FMT_TYPE, 4, "FMT", "B", "A"),
+            fmt(1, "AAA", "B", "A"),
+            record(1, &[5]),
+        ]);
+        let (text, stats) = convert_to_string(&data);
+        let lines: Vec<&str> = text.split("\r\n").collect();
+        assert_eq!(lines[0], "FMT, 128, 4, FMT, B, A");
+        assert_eq!(lines[1], "FMT, 1, 4, AAA, B, A");
+        assert_eq!(lines[2], "AAA, 5");
+        assert_eq!(stats.records, 3);
+        assert_eq!(stats.scan.rejected_fmts, 1);
+    }
+
+    #[test]
+    fn unknown_types_and_a_truncated_tail_produce_no_lines() {
+        let mut data = concat(&[
+            fmt(1, "AAA", "H", "A"),
+            record(0x42, &[1, 2, 3]),
+            record(1, &[1, 0]),
+            record(1, &[2, 0]),
+        ]);
+        data.pop();
+        let (text, stats) = convert_to_string(&data);
+        assert_eq!(text, "FMT, 1, 5, AAA, H, A\r\nAAA, 1\r\n");
+        assert_eq!(stats.records, 2);
+        assert!(stats.scan.truncated);
+        assert!(stats.scan.unknown_type_records > 0);
+    }
+
+    #[test]
+    fn empty_input_renders_nothing() {
+        let (text, stats) = convert_to_string(&[]);
+        assert!(text.is_empty());
+        assert_eq!(stats.records, 0);
+    }
+
+    /// the replayed definitions must end where the scan's did
+    fn assert_replay_matches_scan(data: &[u8]) {
+        let scan = crate::scan(data);
+        let mut defs = Definitions::new();
+        for (&offset, &msg_type) in scan.index.offsets.iter().zip(&scan.index.types) {
+            if msg_type == FMT_TYPE {
+                let start = offset as usize + HEADER_LEN;
+                defs.learn(data[start..start + FMT_PAYLOAD_LEN].try_into().unwrap());
+            }
+        }
+        let replayed: Vec<&FmtDef> = defs.0.iter().flatten().collect();
+        assert_eq!(replayed.len(), scan.fmts.len());
+        for def in replayed {
+            assert_eq!(scan.fmts.get(&def.id), Some(def), "type {}", def.id);
+        }
+    }
+
+    #[test]
+    fn replay_matches_scan_on_synthetic_logs() {
+        assert_replay_matches_scan(&concat(&[
+            fmt_record(FMT_TYPE, 4, "FMT", "B", "A"),
+            fmt(1, "AAA", "B", "A"),
+            fmt_record(1, 9, "BAD", "B", "A"),
+            fmt(1, "BBB", "H", "B"),
+            fmt(2, "BBB", "I", "C"),
+            record(1, &[5, 1]),
+        ]));
+    }
+
+    /// every indexed corpus record renders as one line
+    #[test]
+    fn corpus_renders_one_line_per_indexed_record() {
+        let path =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/copter.bin");
+        let data = std::fs::read(path).unwrap();
+        assert_replay_matches_scan(&data);
+        let (text, stats) = convert_to_string(&data);
+        let index_len = crate::scan(&data).index.len() as u64;
+        assert_eq!(stats.records, index_len);
+        assert_eq!(text.matches("\r\n").count() as u64, index_len);
+        assert!(text.ends_with("\r\n"));
+        assert!(text.starts_with("FMT, 128, 89, FMT, BBnNZ, Type,Length,Name,Format,Columns\r\n"));
     }
 }

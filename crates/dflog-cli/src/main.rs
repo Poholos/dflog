@@ -170,7 +170,7 @@ fn convert(path: &Path, out_path: &Path) -> Result<(), String> {
     } else {
         // SAFETY: read-only mapping for the duration of the conversion
         data = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
-        &data[..len]
+        &data
     };
 
     let out_file = File::create(out_path).map_err(|e| format!("{}: {e}", out_path.display()))?;
@@ -178,6 +178,19 @@ fn convert(path: &Path, out_path: &Path) -> Result<(), String> {
     let stats = render::convert(bytes, &mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
 
-    eprintln!("{} records, {} dropped", stats.records, stats.dropped);
+    eprint!("{} records", stats.records);
+    if stats.scan.unknown_type_records > 0 {
+        eprint!(
+            ", {} headers of unknown types skipped",
+            stats.scan.unknown_type_records
+        );
+    }
+    if stats.scan.rejected_fmts > 0 {
+        eprint!(", {} malformed FMT records", stats.scan.rejected_fmts);
+    }
+    if stats.scan.truncated {
+        eprint!(", the last record is truncated");
+    }
+    eprintln!();
     Ok(())
 }
