@@ -250,7 +250,6 @@ dependencies = [
  "arrow-schema",
  "dflog",
  "libc",
- "memmap2",
  "parquet",
 ]
 

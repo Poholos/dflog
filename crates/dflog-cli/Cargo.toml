@@ -16,7 +16,6 @@ path = "src/main.rs"
 
 [dependencies]
 dflog.workspace = true
-memmap2 = "0.9.11"
 # parquet export is opt-in: `cargo build --features parquet` (arrow pulls
 # a large dependency tree; the default CLI build stays small)
 arrow-array = { version = "59.2.0", optional = true }

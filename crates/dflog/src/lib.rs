@@ -27,10 +27,12 @@
 //! - Inside an indexed record's payload nothing is a header.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fmt;
 use std::io;
+use std::ops::Deref;
 use std::path::Path;
 
+#[cfg(feature = "mmap")]
 use memmap2::Mmap;
 
 pub mod access;
@@ -247,23 +249,79 @@ pub fn scan(data: &[u8]) -> Scan {
     out
 }
 
-/// Scan a log file via a memory map.
-pub fn scan_file(path: &Path) -> io::Result<Scan> {
-    let file = File::open(path)?;
-    if file.metadata()?.len() == 0 {
-        return Ok(scan(&[]));
+/// The bytes of a log, however they were obtained. Dereferences to the
+/// byte slice.
+pub enum Source {
+    /// a log held in memory
+    Memory(Vec<u8>),
+    /// a read-only memory map of a log file
+    #[cfg(feature = "mmap")]
+    Mapped(Mmap),
+}
+
+impl Source {
+    /// The contents of a log file: memory-mapped with the `mmap` feature,
+    /// read into memory without it.
+    pub fn open(path: &Path) -> io::Result<Source> {
+        #[cfg(feature = "mmap")]
+        {
+            let file = std::fs::File::open(path)?;
+            // an empty file cannot be mapped, and has nothing to map
+            if file.metadata()?.len() == 0 {
+                return Ok(Source::Memory(Vec::new()));
+            }
+            // SAFETY: the mapping is read-only; the file changing underneath
+            // it is undefined, as it is for any reader of a file being
+            // written
+            let map = unsafe { Mmap::map(&file)? };
+            Ok(Source::Mapped(map))
+        }
+        #[cfg(not(feature = "mmap"))]
+        {
+            Ok(Source::Memory(std::fs::read(path)?))
+        }
     }
-    // SAFETY: the mapping is read-only and lives only for the duration of the
-    // scan; concurrent truncation of the underlying file is undefined, as it
-    // is for any reader of a file being written.
-    let map = unsafe { Mmap::map(&file)? };
-    Ok(scan(&map))
+}
+
+/// The kind and size, not the bytes: a log runs to megabytes.
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Source::Memory(_) => "Memory",
+            #[cfg(feature = "mmap")]
+            Source::Mapped(_) => "Mapped",
+        };
+        write!(f, "Source::{kind}({} bytes)", self.len())
+    }
+}
+
+impl Deref for Source {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Source::Memory(bytes) => bytes,
+            #[cfg(feature = "mmap")]
+            Source::Mapped(map) => map,
+        }
+    }
+}
+
+impl From<Vec<u8>> for Source {
+    fn from(bytes: Vec<u8>) -> Source {
+        Source::Memory(bytes)
+    }
+}
+
+/// Scan a log file.
+pub fn scan_file(path: &Path) -> io::Result<Scan> {
+    Ok(scan(&Source::open(path)?))
 }
 
 /// A scanned log kept open for record and column queries.
 #[derive(Debug)]
 pub struct LogFile {
-    map: Mmap,
+    source: Source,
     pub index: LogIndex,
     /// accepted definitions by message type id, the last one per id winning
     pub fmts: HashMap<u8, FmtDef>,
@@ -274,35 +332,21 @@ pub struct LogFile {
 }
 
 impl LogFile {
+    /// Open a log file; see [`Source::open`].
     pub fn open(path: &Path) -> io::Result<LogFile> {
-        let file = File::open(path)?;
-        // mmap of an empty file fails; give it one anonymous zero byte. The
-        // length is what was mapped: a file still being written may have
-        // grown since.
-        let (map, len) = if file.metadata()?.len() == 0 {
-            (memmap2::MmapMut::map_anon(1)?.make_read_only()?, 0)
-        } else {
-            // SAFETY: read-only mapping, same caveats as scan_file
-            let map = unsafe { Mmap::map(&file)? };
-            let len = map.len();
-            (map, len)
-        };
-        Ok(Self::build(map, len))
+        Ok(Self::from_source(Source::open(path)?))
     }
 
-    /// Open an in-memory log image (fuzzing, and stream-backed callers that
-    /// have no file to map).
-    pub fn open_bytes(data: &[u8]) -> io::Result<LogFile> {
-        let mut map = memmap2::MmapMut::map_anon(data.len().max(1))?;
-        map[..data.len()].copy_from_slice(data);
-        let len = data.len();
-        Ok(Self::build(map.make_read_only()?, len))
+    /// Open a copy of an in-memory log image.
+    pub fn open_bytes(data: &[u8]) -> LogFile {
+        Self::from_source(Source::Memory(data.to_vec()))
     }
 
-    fn build(map: Mmap, len: usize) -> LogFile {
-        let scan = scan(&map[..len]);
+    /// Scan a source and keep it open.
+    pub fn from_source(source: Source) -> LogFile {
+        let scan = scan(&source);
         LogFile {
-            map,
+            source,
             index: scan.index,
             fmts: scan.fmts,
             name_to_id: scan.name_to_id,
@@ -310,8 +354,9 @@ impl LogFile {
         }
     }
 
+    /// the log's bytes
     pub fn data(&self) -> &[u8] {
-        &self.map
+        &self.source
     }
 }
 
@@ -595,10 +640,47 @@ mod tests {
     #[test]
     fn log_file_exposes_the_scan() {
         let data = concat(&[fmt(1, "AAA", "B", "A"), record(1, &[1])]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(log.index.types, vec![FMT_TYPE, 1]);
         assert_eq!(log.name_to_id["AAA"], 1);
         assert_eq!(log.stats, ScanStats::default());
+        assert_eq!(log.data(), &*data);
+    }
+
+    #[test]
+    fn an_empty_log_has_no_data() {
+        let log = LogFile::open_bytes(&[]);
+        assert!(log.data().is_empty());
+        assert!(log.index.is_empty());
+
+        let path =
+            std::env::temp_dir().join(format!("dflog-empty-source-{}.bin", std::process::id()));
+        std::fs::write(&path, []).unwrap();
+        let opened = LogFile::open(&path).unwrap();
+        assert!(opened.data().is_empty());
+        assert!(scan_file(&path).unwrap().index.is_empty());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_source_debugs_as_its_size() {
+        let source = Source::Memory(vec![0; 1000]);
+        assert_eq!(format!("{source:?}"), "Source::Memory(1000 bytes)");
+    }
+
+    #[test]
+    fn a_source_from_a_vec_is_not_copied() {
+        let data = concat(&[fmt(1, "AAA", "B", "A"), record(1, &[1])]);
+        let ptr = data.as_ptr();
+        let log = LogFile::from_source(data.into());
+        assert_eq!(log.data().as_ptr(), ptr);
+        assert_eq!(log.index.types, vec![FMT_TYPE, 1]);
+    }
+
+    #[test]
+    fn open_reads_the_whole_file() {
+        let data = std::fs::read(testdata("copter.bin")).unwrap();
+        let log = LogFile::open(&testdata("copter.bin")).unwrap();
         assert_eq!(log.data(), &*data);
     }
 }

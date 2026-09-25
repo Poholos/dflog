@@ -100,13 +100,11 @@ impl LogFile {
 
     /// Open a log already held in memory.
     #[staticmethod]
-    fn from_bytes(data: Vec<u8>) -> PyResult<Self> {
-        let inner =
-            dflog::LogFile::open_bytes(&data).map_err(|e| PyIOError::new_err(e.to_string()))?;
-        Ok(LogFile {
-            inner,
+    fn from_bytes(data: Vec<u8>) -> Self {
+        LogFile {
+            inner: dflog::LogFile::from_source(data.into()),
             units: OnceLock::new(),
-        })
+        }
     }
 
     /// Message counts by type name, e.g. {"ATT": 196, "GPS": 62}.

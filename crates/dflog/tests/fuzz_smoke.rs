@@ -89,26 +89,25 @@ fn exercise(data: &[u8]) {
     let mut sink = std::io::sink();
     let _ = render::convert(data, &mut sink);
 
-    if let Ok(log) = LogFile::open_bytes(data) {
-        let names: Vec<String> = log.name_to_id.keys().cloned().collect();
-        for name in names.iter().take(8) {
-            if let Some(fmt) = log.name_to_id.get(name).and_then(|id| log.fmts.get(id)) {
-                let labels: Vec<&str> = fmt.labels.iter().map(|s| s.as_str()).take(3).collect();
-                if !labels.is_empty() {
-                    let _ = columns::get_columns(&log, name, &labels);
-                    let _ = columns::get_array_column(&log, name, labels[0]);
-                    let _ = columns::get_columns_filtered(&log, name, &labels, Some(0));
-                }
+    let log = LogFile::open_bytes(data);
+    let names: Vec<String> = log.name_to_id.keys().cloned().collect();
+    for name in names.iter().take(8) {
+        if let Some(fmt) = log.name_to_id.get(name).and_then(|id| log.fmts.get(id)) {
+            let labels: Vec<&str> = fmt.labels.iter().map(|s| s.as_str()).take(3).collect();
+            if !labels.is_empty() {
+                let _ = columns::get_columns(&log, name, &labels);
+                let _ = columns::get_array_column(&log, name, labels[0]);
+                let _ = columns::get_columns_filtered(&log, name, &labels, Some(0));
             }
         }
-
-        // the general access layer, the time correlation and units metadata
-        for record in log.records().take(64) {
-            let _ = record.values();
-        }
-        let _ = log.time_base();
-        let _ = log.units();
     }
+
+    // the general access layer, the time correlation and units metadata
+    for record in log.records().take(64) {
+        let _ = record.values();
+    }
+    let _ = log.time_base();
+    let _ = log.units();
 }
 
 fn seeds() -> Vec<Vec<u8>> {

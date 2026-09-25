@@ -16,7 +16,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use dflog::{columns, render, LogFile};
+use dflog::{columns, render, LogFile, Source};
 
 #[cfg(feature = "parquet")]
 mod parquet_export;
@@ -161,21 +161,11 @@ fn dump(path: &Path, type_name: &str, fields_csv: &str) -> Result<(), String> {
 }
 
 fn convert(path: &Path, out_path: &Path) -> Result<(), String> {
-    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
-    let data: memmap2::Mmap;
-    let empty = [];
-    let bytes: &[u8] = if len == 0 {
-        &empty
-    } else {
-        // SAFETY: read-only mapping for the duration of the conversion
-        data = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| e.to_string())?;
-        &data
-    };
+    let source = Source::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let out_file = File::create(out_path).map_err(|e| format!("{}: {e}", out_path.display()))?;
     let mut out = BufWriter::new(out_file);
-    let stats = render::convert(bytes, &mut out).map_err(|e| e.to_string())?;
+    let stats = render::convert(&source, &mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
 
     eprint!("{} records", stats.records);

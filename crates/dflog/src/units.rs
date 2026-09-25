@@ -233,7 +233,7 @@ mod tests {
             }
         );
 
-        let empty = LogFile::open_bytes(&[]).unwrap();
+        let empty = LogFile::open_bytes(&[]);
         assert!(empty.units().is_empty());
     }
 }

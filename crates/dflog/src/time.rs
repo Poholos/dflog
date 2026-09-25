@@ -176,7 +176,7 @@ mod tests {
             gps(1, 3_500_999, 3, WEEK_MS_IN, WEEK),
             gps(1, 4_000_000, 4, WEEK_MS_IN + 500, WEEK),
         ]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -202,7 +202,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -226,7 +226,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -249,7 +249,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(log.time_base().map(|b| b.ms_offset), Some(2000));
     }
 
@@ -260,7 +260,7 @@ mod tests {
             parts.push(gps(1, i * 1000, 1, 0, 0));
         }
         parts.push(gps(1, 9_000_000, 3, WEEK_MS_IN, WEEK));
-        let log = LogFile::open_bytes(&concat(&parts)).unwrap();
+        let log = LogFile::open_bytes(&concat(&parts));
         assert_eq!(log.time_base().map(|b| b.ms_offset), Some(9000));
     }
 
@@ -275,7 +275,7 @@ mod tests {
             ),
         ];
         for (case, rec) in cases {
-            let log = LogFile::open_bytes(&concat(&[gps_fmt(1, "GPS"), rec])).unwrap();
+            let log = LogFile::open_bytes(&concat(&[gps_fmt(1, "GPS"), rec]));
             assert_eq!(log.time_base(), None, "{case}");
         }
     }
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn a_log_without_gps_records_has_no_base() {
         let data = concat(&[fmt(1, "ATT", "Qf", "TimeUS,Roll"), record(1, &[0u8; 12])]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(log.time_base(), None);
     }
 
@@ -300,7 +300,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert_eq!(log.time_base(), None);
     }
 

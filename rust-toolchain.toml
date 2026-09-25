@@ -3,3 +3,5 @@
 [toolchain]
 channel = "1.98.0"
 components = ["rustfmt", "clippy"]
+# the core must keep building for the web; CI checks it
+targets = ["wasm32-unknown-unknown"]

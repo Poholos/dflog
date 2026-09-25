@@ -11,7 +11,13 @@ keywords = ["ardupilot", "dataflash", "log", "parser"]
 categories = ["parser-implementations", "aerospace::drones"]
 
 [dependencies]
-memmap2 = "0.9.11"
+memmap2 = { version = "0.9.11", optional = true }
+
+[features]
+default = ["mmap"]
+# Memory-map log files instead of reading them into memory. Off for targets
+# without files to map, such as the web.
+mmap = ["dep:memmap2"]
 
 [lints]
 workspace = true

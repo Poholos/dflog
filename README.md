@@ -3,7 +3,8 @@
 Fast reader for ArduPilot dataflash (`.bin`) logs: a Rust library, a
 command-line tool, a C ABI and a Python extension, from one workspace.
 
-The library indexes a log in a single pass over a memory map, then serves
+The library indexes a log in a single pass over its bytes, a memory map by
+default (the `mmap` feature) or any buffer in memory, then serves
 records lazily and fields as typed columns, so a plotting tool or a
 notebook gets `f64` arrays straight from the file instead of parsing text.
 Units, multipliers and instance fields come from the log's own `FMT`,

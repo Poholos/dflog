@@ -1,5 +1,6 @@
-# Every push and pull request: format, lints, tests and the dependency
-# policy on Linux, the test suite on Windows too. The toolchain comes from
+# Every push and pull request: format, lints, tests, the mmap-free build
+# (natively and for the web) and the dependency policy on Linux, the test
+# suite on Windows too. The toolchain comes from
 # rust-toolchain.toml. The Python extension is linted but not tested here:
 # an extension module does not link as a test binary, and its functional
 # tests run through crates/dflog-py/run-tests.bat.
@@ -32,6 +33,12 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Test
         run: cargo test --workspace --exclude dflog-py --all-features
+      - name: Test without mmap
+        if: runner.os == 'Linux'
+        run: cargo test -p dflog --no-default-features
+      - name: Check the web build
+        if: runner.os == 'Linux'
+        run: cargo check -p dflog --no-default-features --target wasm32-unknown-unknown
 
   deny:
     name: Dependency policy
