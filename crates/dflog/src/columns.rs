@@ -340,6 +340,8 @@ pub fn get_array_column_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Value;
+    use crate::write::LogWriter;
     use std::path::PathBuf;
 
     fn corpus(name: &str) -> LogFile {
@@ -414,81 +416,48 @@ mod tests {
 
     #[test]
     fn decodes_int16_array_field() {
-        // synthetic ISBD-like type 0xAB "ISB" format "Ha" labels "N,x":
-        // one record with N=7 and x = [0,1,2,...,31] plus a second record
-        // whose array is cut off by end-of-file, which the scan drops
-        let mut data = vec![0xA3, 0x95, 0x80];
-        let mut fmt = vec![0u8; 86];
-        fmt[0] = 0xAB;
-        fmt[1] = (3 + 2 + 64) as u8;
-        fmt[2..5].copy_from_slice(b"ISB");
-        fmt[6..8].copy_from_slice(b"Ha");
-        fmt[22..25].copy_from_slice(b"N,x");
-        data.extend_from_slice(&fmt);
+        // an ISBD-like type with format "Ha": one record with N=7 and
+        // x = [0, 1, ..., 31], then a second record cut off by end-of-file,
+        // which the scan drops
+        let mut w = LogWriter::new();
+        w.define(0xAB, "ISB", "Ha", &["N", "x"]).unwrap();
+        w.record("ISB", &[Value::U64(7), Value::Shorts((0..32).collect())])
+            .unwrap();
+        w.record("ISB", &[Value::U64(8), Value::Shorts((100..132).collect())])
+            .unwrap();
+        let mut data = w.into_bytes();
+        data.truncate(data.len() - 54);
 
-        data.extend_from_slice(&[0xA3, 0x95, 0xAB]);
-        data.extend_from_slice(&7u16.to_le_bytes());
-        for v in 0..32i16 {
-            data.extend_from_slice(&v.to_le_bytes());
-        }
-
-        data.extend_from_slice(&[0xA3, 0x95, 0xAB]);
-        data.extend_from_slice(&8u16.to_le_bytes());
-        for v in 0..5i16 {
-            data.extend_from_slice(&(100 + v).to_le_bytes());
-        }
-        // eof mid-array
-
-        let dir = std::env::temp_dir().join(format!("dflog-arr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("isb.bin");
-        std::fs::write(&path, &data).unwrap();
-
-        let log = LogFile::open(&path).unwrap();
+        let log = LogFile::open_bytes(&data);
         assert!(log.stats.truncated);
         let col = get_array_column(&log, "ISB", "x").unwrap();
         assert_eq!(col.rows, 1);
-        assert_eq!(col.linenos, vec![1]);
+        // records 0 and 1 are the FMT records
+        assert_eq!(col.linenos, vec![2]);
         assert_eq!(col.values, (0..32i16).collect::<Vec<_>>());
 
         assert!(matches!(
             get_array_column(&log, "ISB", "N"),
             Err(ColumnError::NotArray { .. })
         ));
-
-        drop(log);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn decodes_scaled_and_primitive_fields() {
-        // synthetic log: one FMT for type 0xAA "TST" format "chL" labels "A,B,C"
-        // then one TST record: c=-1234 (=-12.34), h=1000, L=473566000 (=47.3566)
-        let mut data = vec![0xA3, 0x95, 0x80];
-        let mut fmt = vec![0u8; 86];
-        fmt[0] = 0xAA;
-        fmt[1] = 3 + 2 + 2 + 4;
-        fmt[2..5].copy_from_slice(b"TST");
-        fmt[6..9].copy_from_slice(b"chL");
-        fmt[22..27].copy_from_slice(b"A,B,C");
-        data.extend_from_slice(&fmt);
-        data.extend_from_slice(&[0xA3, 0x95, 0xAA]);
-        data.extend_from_slice(&(-1234i16).to_le_bytes());
-        data.extend_from_slice(&1000i16.to_le_bytes());
-        data.extend_from_slice(&473566000i32.to_le_bytes());
+        // c = -12.34 (stored as -1234), h = 1000, L = 47.3566 (stored as
+        // 473566000)
+        let mut w = LogWriter::new();
+        w.define(0xAA, "TST", "chL", &["A", "B", "C"]).unwrap();
+        w.record(
+            "TST",
+            &[Value::F64(-12.34), Value::I64(1000), Value::F64(47.3566)],
+        )
+        .unwrap();
 
-        let dir = std::env::temp_dir().join(format!("dflog-col-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("tst.bin");
-        std::fs::write(&path, &data).unwrap();
-
-        let log = LogFile::open(&path).unwrap();
+        let log = LogFile::open_bytes(w.bytes());
         let cols = get_columns(&log, "TST", &["A", "B", "C"]).unwrap();
         assert_eq!(cols.rows, 1);
-        assert_eq!(cols.linenos, vec![1]);
+        assert_eq!(cols.linenos, vec![2]);
         assert_eq!(cols.values, vec![-12.34, 1000.0, 47.3566]);
-
-        drop(log);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,9 +1,9 @@
 # Every push and pull request: format, lints, tests, the mmap-free build
 # (natively and for the web) and the dependency policy on Linux, the test
-# suite on Windows too. The toolchain comes from
-# rust-toolchain.toml. The Python extension is linted but not tested here:
-# an extension module does not link as a test binary, and its functional
-# tests run through crates/dflog-py/run-tests.bat.
+# suite on Windows too. The toolchain comes from rust-toolchain.toml. The
+# Python extension does not link as a test binary, so its functional tests
+# and the pymavlink oracle run through crates/dflog-py/run-tests.sh in a
+# job of their own.
 name: CI
 
 on:
@@ -39,6 +39,20 @@ jobs:
       - name: Check the web build
         if: runner.os == 'Linux'
         run: cargo check -p dflog --no-default-features --target wasm32-unknown-unknown
+
+  python:
+    name: Python extension and pymavlink oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install numpy and pymavlink
+        run: pip install numpy pymavlink
+      - name: Test the extension and compare with DFReader
+        run: sh crates/dflog-py/run-tests.sh
 
   deny:
     name: Dependency policy

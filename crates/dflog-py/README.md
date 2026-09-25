@@ -37,12 +37,16 @@ the autopilot logged (it writes them through a float cast, so expect
 Local test run (no pip install needed; needs Python 3.9+ with numpy):
 
 ```
-run-tests.bat
+run-tests.bat        # Windows
+sh run-tests.sh      # Linux, macOS
 ```
 
-It builds the abi3 cdylib with cargo, stages it as `dflog.pyd` on
-`sys.path`, and runs `tests/test_dflog.py` against the SITL corpus in
-`testdata`.
+It builds the abi3 cdylib with cargo, stages it as `dflog.pyd` (`dflog.so`)
+on `sys.path`, and runs `tests/test_dflog.py` against the SITL corpus in
+`testdata`. When pymavlink is installed it then runs
+`tests/oracle_pymavlink.py`, which reads the same logs with pymavlink's
+`DFReader` and requires every message, field value, column and timestamp
+to agree; CI installs pymavlink and runs both.
 
 Wheels are built with [maturin](https://github.com/PyO3/maturin) from this
 directory (`pip install "maturin>=1.15,<2"`, then `maturin build
