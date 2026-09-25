@@ -14,7 +14,7 @@ CORPUS = Path(__file__).resolve().parents[3] / "testdata"
 
 
 def test_open_and_types():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
     assert len(log) == 31866, len(log)  # complete records; the log ends mid-record
     assert log.types["ATT"] > 0
     assert "GPS" in log.types
@@ -22,7 +22,7 @@ def test_open_and_types():
 
 
 def test_format_metadata():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
     fmt = log.format("GPS")
     assert fmt["name"] == "GPS"
     fields = {f["name"]: f for f in fmt["fields"]}
@@ -39,7 +39,7 @@ def test_format_metadata():
 
 
 def test_columns_numpy():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
     cols = log.columns("ATT", ["TimeUS", "Roll", "Pitch"])
     assert set(cols) == {"lineno", "TimeUS", "Roll", "Pitch"}
     n = len(cols["lineno"])
@@ -57,7 +57,7 @@ def test_columns_numpy():
 
 
 def test_array_column():
-    log = dflog.LogFile(str(CORPUS / "copter-isbd.bin"))
+    log = dflog.Log(str(CORPUS / "copter-isbd.bin"))
     linenos, samples = log.array_column("ISBD", "x")
     assert samples.dtype == np.int16
     assert samples.shape == (len(linenos), 32), samples.shape
@@ -65,7 +65,7 @@ def test_array_column():
 
 
 def test_messages_iteration():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
     cols = log.columns("ATT", ["Roll"])
 
     rolls = []
@@ -88,7 +88,7 @@ def test_messages_iteration():
 
 
 def test_instance_filtering():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
 
     assert log.instance_field("IMU") == "I"
     assert log.instance_field("ATT") is None
@@ -116,7 +116,7 @@ def test_instance_filtering():
 
 
 def test_time_base():
-    log = dflog.LogFile(str(CORPUS / "copter.bin"))
+    log = dflog.Log(str(CORPUS / "copter.bin"))
     base = log.time_base()
     assert base is not None
     assert base.gps_start_unix_ms > 1_577_836_800_000  # after 2020-01-01 UTC
@@ -126,16 +126,16 @@ def test_time_base():
 
 def test_from_bytes_and_empty():
     data = (CORPUS / "copter.bin").read_bytes()
-    log = dflog.LogFile.from_bytes(data)
+    log = dflog.Log.from_bytes(data)
     assert len(log) == 31866
 
-    empty = dflog.LogFile.from_bytes(b"")
+    empty = dflog.Log.from_bytes(b"")
     assert len(empty) == 0
     assert empty.types == {}
     assert empty.time_base() is None
 
     try:
-        dflog.LogFile(str(CORPUS / "no-such-file.bin"))
+        dflog.Log(str(CORPUS / "no-such-file.bin"))
         raise AssertionError("expected OSError")
     except OSError:
         pass

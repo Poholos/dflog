@@ -59,11 +59,11 @@ def pymavlink_columns(path):
 
 
 def dflog_open(path):
-    return dflog.LogFile(path)
+    return dflog.Log(path)
 
 
 def dflog_iterate(path):
-    log = dflog.LogFile(path)
+    log = dflog.Log(path)
     n = 0
     for _ in log.messages():
         n += 1
@@ -71,7 +71,7 @@ def dflog_iterate(path):
 
 
 def dflog_columns(path):
-    log = dflog.LogFile(path)
+    log = dflog.Log(path)
     cols = log.columns("ATT", ["TimeUS", "Roll", "Pitch"])
     return cols["TimeUS"], cols["Roll"], cols["Pitch"]
 

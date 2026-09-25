@@ -7,12 +7,19 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "ArduPilot dataflash (.bin) log tool: info, dump, convert, parquet export"
+readme = "README.md"
+# The integration tests read the SITL corpus in the repository's testdata
+# folder, which the package does not carry.
+exclude = ["tests/"]
 keywords = ["ardupilot", "dataflash", "log", "cli"]
 categories = ["command-line-utilities", "aerospace::drones"]
 
 [[bin]]
 name = "dflog"
 path = "src/main.rs"
+# a binary's rustdoc serves no reader, and would collide with the dflog
+# library's documentation, which has the same name
+doc = false
 
 [dependencies]
 dflog.workspace = true

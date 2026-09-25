@@ -3,10 +3,10 @@
 //! c/C/e/E/L, plain trimmed strings, raw mode numbers; `a` fields as
 //! fixed-size-list<int16, 32>). Every file carries `lineno` (the global
 //! record index) and, when the log has a GPS time base and the type has a
-//! TimeUS field, `time_utc` as a microsecond UTC timestamp.
+//! `TimeUS` field, `time_utc` as a microsecond UTC timestamp.
 
-use std::collections::hash_map::Entry;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,8 +19,8 @@ use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use parquet::arrow::ArrowWriter;
 
+use dflog::Log;
 use dflog::access::Value;
-use dflog::LogFile;
 
 const BATCH_ROWS: usize = 65_536;
 const SHORTS_LEN: i32 = 32;
@@ -105,7 +105,7 @@ struct TypeWriter {
     writer: ArrowWriter<File>,
     schema: Arc<Schema>,
     lineno: UInt64Builder,
-    /// present when the log has a time base and the type a TimeUS field
+    /// present when the log has a time base and the type a `TimeUS` field
     time_utc: Option<TimestampMicrosecondBuilder>,
     /// (field name, builder), aligned with the kept `values()` positions
     fields: Vec<(String, ColBuilder)>,
@@ -257,7 +257,7 @@ pub fn export(
     types: Option<&str>,
     split_instances: bool,
 ) -> Result<(), String> {
-    let log = LogFile::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let log = Log::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let time_base = log.time_base();
     let units = log.units();
 
@@ -286,10 +286,10 @@ pub fn export(
     let mut writers: HashMap<(u8, Option<i64>), TypeWriter> = HashMap::new();
     for record in log.records() {
         let id = record.fmt.id;
-        if let Some(ids) = &selected {
-            if !ids.contains(&id) {
-                continue;
-            }
+        if let Some(ids) = &selected
+            && !ids.contains(&id)
+        {
+            continue;
         }
         // per-name export: ids orphaned by a later same-name FMT are skipped
         if log.name_to_id.get(&record.fmt.name) != Some(&id) {

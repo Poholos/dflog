@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::raw::c_char;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::ptr;
 
@@ -47,7 +47,7 @@ pub struct DflogIndex {
     types_vec: Vec<u8>,
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn dflog_abi_version() -> u32 {
     DFLOG_ABI_VERSION
 }
@@ -57,7 +57,7 @@ pub extern "C" fn dflog_abi_version() -> u32 {
 /// # Safety
 /// `path_utf8` must be a valid NUL-terminated UTF-8 string and `out` a valid
 /// pointer to receive the index.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_scan_file(
     path_utf8: *const c_char,
     out: *mut *mut DflogIndex,
@@ -71,12 +71,11 @@ pub unsafe extern "C" fn dflog_scan_file(
 
     // SAFETY: `path_utf8` is a non-null NUL-terminated string per the
     // caller contract
-    let path = match unsafe { CStr::from_ptr(path_utf8) }.to_str() {
-        Ok(s) => PathBuf::from(s),
-        Err(_) => {
-            set_last_error("path is not valid UTF-8".into());
-            return DFLOG_ERR_BAD_ARGUMENT;
-        }
+    let path = if let Ok(s) = unsafe { CStr::from_ptr(path_utf8) }.to_str() {
+        PathBuf::from(s)
+    } else {
+        set_last_error("path is not valid UTF-8".into());
+        return DFLOG_ERR_BAD_ARGUMENT;
     };
 
     let result = catch_unwind(AssertUnwindSafe(|| dflog::scan_file(&path)));
@@ -112,7 +111,7 @@ pub unsafe extern "C" fn dflog_scan_file(
 /// # Safety
 /// `index` must be a pointer previously returned via `dflog_scan_file`, and
 /// must not be used after this call. Null is ignored.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_index_free(index: *mut DflogIndex) {
     if !index.is_null() {
         // SAFETY: `index` came from Box::into_raw in dflog_scan_file and is
@@ -124,7 +123,7 @@ pub unsafe extern "C" fn dflog_index_free(index: *mut DflogIndex) {
 /// An open log kept resident for typed column queries.
 #[derive(Debug)]
 pub struct DflogFile {
-    log: dflog::LogFile,
+    log: dflog::Log,
 }
 
 /// Column-major query result: `values[col * rows + row]`.
@@ -145,7 +144,7 @@ pub struct DflogColumns {
 /// # Safety
 /// `path_utf8` must be a valid NUL-terminated UTF-8 string and `out` a valid
 /// pointer to receive the handle.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_open(path_utf8: *const c_char, out: *mut *mut DflogFile) -> i32 {
     if path_utf8.is_null() || out.is_null() {
         set_last_error("null argument".into());
@@ -156,15 +155,14 @@ pub unsafe extern "C" fn dflog_open(path_utf8: *const c_char, out: *mut *mut Dfl
 
     // SAFETY: `path_utf8` is a non-null NUL-terminated string per the
     // caller contract
-    let path = match unsafe { CStr::from_ptr(path_utf8) }.to_str() {
-        Ok(s) => PathBuf::from(s),
-        Err(_) => {
-            set_last_error("path is not valid UTF-8".into());
-            return DFLOG_ERR_BAD_ARGUMENT;
-        }
+    let path = if let Ok(s) = unsafe { CStr::from_ptr(path_utf8) }.to_str() {
+        PathBuf::from(s)
+    } else {
+        set_last_error("path is not valid UTF-8".into());
+        return DFLOG_ERR_BAD_ARGUMENT;
     };
 
-    match catch_unwind(AssertUnwindSafe(|| dflog::LogFile::open(&path))) {
+    match catch_unwind(AssertUnwindSafe(|| dflog::Log::open(&path))) {
         Ok(Ok(log)) => {
             // SAFETY: `out` is non-null and valid per the caller contract
             unsafe { *out = Box::into_raw(Box::new(DflogFile { log })) };
@@ -186,7 +184,7 @@ pub unsafe extern "C" fn dflog_open(path_utf8: *const c_char, out: *mut *mut Dfl
 /// # Safety
 /// `file` must come from `dflog_open` and not be used afterwards. Null is
 /// ignored.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_close(file: *mut DflogFile) {
     if !file.is_null() {
         // SAFETY: `file` came from Box::into_raw in dflog_open and is not
@@ -201,7 +199,7 @@ pub unsafe extern "C" fn dflog_close(file: *mut DflogFile) {
 /// # Safety
 /// `file` must be a live `dflog_open` handle; the strings must be valid
 /// NUL-terminated UTF-8; `out` must be a valid pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_get_columns(
     file: *const DflogFile,
     type_utf8: *const c_char,
@@ -219,7 +217,7 @@ pub unsafe extern "C" fn dflog_get_columns(
 /// # Safety
 /// `file` must be a live `dflog_open` handle; the strings must be valid
 /// NUL-terminated UTF-8; `out` must be a valid pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_get_columns_filtered(
     file: *const DflogFile,
     type_utf8: *const c_char,
@@ -251,17 +249,15 @@ unsafe fn get_columns_impl(
 
     // SAFETY: both strings are non-null and NUL-terminated per the caller
     // contract
-    let (type_name, fields_csv) = match unsafe {
+    let names = unsafe {
         (
             CStr::from_ptr(type_utf8).to_str(),
             CStr::from_ptr(fields_utf8).to_str(),
         )
-    } {
-        (Ok(t), Ok(f)) => (t, f),
-        _ => {
-            set_last_error("type/fields are not valid UTF-8".into());
-            return DFLOG_ERR_BAD_ARGUMENT;
-        }
+    };
+    let (Ok(type_name), Ok(fields_csv)) = names else {
+        set_last_error("type/fields are not valid UTF-8".into());
+        return DFLOG_ERR_BAD_ARGUMENT;
     };
 
     let fields: Vec<&str> = fields_csv.split(',').collect();
@@ -298,7 +294,7 @@ unsafe fn get_columns_impl(
 }
 
 /// Row-major array-column result: `values[row * elems + e]`, elems = 32 for
-/// the `a` (int16[32]) format.
+/// the `a` (`int16[32]`) format.
 #[repr(C)]
 #[derive(Debug)]
 pub struct DflogArrayColumn {
@@ -311,13 +307,13 @@ pub struct DflogArrayColumn {
     values_vec: Vec<i16>,
 }
 
-/// Decode the `a` (int16[32]) array `field_utf8` of every `type_utf8` record.
+/// Decode the `a` (`int16[32]`) array `field_utf8` of every `type_utf8` record.
 /// Release the result with `dflog_array_column_free`.
 ///
 /// # Safety
 /// `file` must be a live `dflog_open` handle; the strings must be valid
 /// NUL-terminated UTF-8; `out` must be a valid pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_get_array_column(
     file: *const DflogFile,
     type_utf8: *const c_char,
@@ -333,17 +329,15 @@ pub unsafe extern "C" fn dflog_get_array_column(
 
     // SAFETY: both strings are non-null and NUL-terminated per the caller
     // contract
-    let (type_name, field) = match unsafe {
+    let names = unsafe {
         (
             CStr::from_ptr(type_utf8).to_str(),
             CStr::from_ptr(field_utf8).to_str(),
         )
-    } {
-        (Ok(t), Ok(f)) => (t, f),
-        _ => {
-            set_last_error("type/field are not valid UTF-8".into());
-            return DFLOG_ERR_BAD_ARGUMENT;
-        }
+    };
+    let (Ok(type_name), Ok(field)) = names else {
+        set_last_error("type/field are not valid UTF-8".into());
+        return DFLOG_ERR_BAD_ARGUMENT;
     };
 
     // SAFETY: `file` is a live dflog_open handle per the caller contract
@@ -384,7 +378,7 @@ pub unsafe extern "C" fn dflog_get_array_column(
 ///
 /// # Safety
 /// `file` must be a live `dflog_open` handle; the out pointers must be valid.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_time_base(
     file: *const DflogFile,
     gps_start_unix_ms: *mut i64,
@@ -403,7 +397,7 @@ pub unsafe extern "C" fn dflog_time_base(
             // caller contract
             unsafe {
                 *gps_start_unix_ms = base.gps_start_unix_ms;
-                *ms_offset = base.ms_offset
+                *ms_offset = base.ms_offset;
             };
             DFLOG_OK
         }
@@ -423,7 +417,7 @@ pub unsafe extern "C" fn dflog_time_base(
 /// # Safety
 /// `column` must come from `dflog_get_array_column` and not be used
 /// afterwards. Null is ignored.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_array_column_free(column: *mut DflogArrayColumn) {
     if !column.is_null() {
         // SAFETY: `column` came from Box::into_raw in dflog_get_array_column
@@ -437,7 +431,7 @@ pub unsafe extern "C" fn dflog_array_column_free(column: *mut DflogArrayColumn) 
 /// # Safety
 /// `columns` must come from `dflog_get_columns` and not be used afterwards.
 /// Null is ignored.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_columns_free(columns: *mut DflogColumns) {
     if !columns.is_null() {
         // SAFETY: `columns` came from Box::into_raw in dflog_get_columns and
@@ -452,7 +446,7 @@ pub unsafe extern "C" fn dflog_columns_free(columns: *mut DflogColumns) {
 ///
 /// # Safety
 /// `buf` must point to at least `cap` writable bytes.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dflog_last_error(buf: *mut c_char, cap: usize) -> i32 {
     if buf.is_null() || cap == 0 {
         return DFLOG_ERR_BAD_ARGUMENT;
@@ -467,8 +461,8 @@ pub unsafe extern "C" fn dflog_last_error(buf: *mut c_char, cap: usize) -> i32 {
         // SAFETY: `buf` holds at least `cap` writable bytes per the caller
         // contract, and bytes.len() + 1 <= cap was just checked
         unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, bytes.len());
-            *buf.add(bytes.len()) = 0
+            ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), bytes.len());
+            *buf.add(bytes.len()) = 0;
         };
         bytes.len() as i32
     })

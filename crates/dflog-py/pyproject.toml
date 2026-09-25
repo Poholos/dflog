@@ -14,3 +14,5 @@ dynamic = ["version"]
 [tool.maturin]
 # version comes from Cargo.toml; abi3 wheel per platform
 strip = true
+# the cdylib target is dflog_py; the importable module is dflog
+module-name = "dflog"

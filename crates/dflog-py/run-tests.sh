@@ -13,8 +13,8 @@ cargo build --release -p dflog-py
 stage="${TMPDIR:-/tmp}/dflog-py-test"
 mkdir -p "$stage"
 case "$(uname)" in
-    Darwin) built=../../target/release/libdflog.dylib ;;
-    *) built=../../target/release/libdflog.so ;;
+    Darwin) built=../../target/release/libdflog_py.dylib ;;
+    *) built=../../target/release/libdflog_py.so ;;
 esac
 cp "$built" "$stage/dflog.so"
 export PYTHONPATH="$stage"

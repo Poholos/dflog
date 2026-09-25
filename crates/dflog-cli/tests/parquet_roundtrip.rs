@@ -14,7 +14,7 @@ use arrow_array::{
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use dflog::{columns, LogFile};
+use dflog::{Log, columns};
 
 fn testdata(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,12 +43,12 @@ fn att_columns_round_trip_bitwise() {
     let dir = export_dir("att");
     parquet_export::export(&testdata("copter.bin"), &dir, Some("ATT"), false).expect("export");
 
-    let log = LogFile::open(&testdata("copter.bin")).unwrap();
+    let log = Log::open(&testdata("copter.bin")).unwrap();
     let expected = columns::get_columns(&log, "ATT", &["TimeUS", "Roll", "Pitch"]).unwrap();
     let rows = expected.rows as usize;
 
     let batches = read_all(&dir.join("ATT.parquet"));
-    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    let total: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
     assert_eq!(total, rows);
 
     let mut row = 0usize;
@@ -87,7 +87,7 @@ fn time_utc_matches_time_base() {
     let dir = export_dir("time");
     parquet_export::export(&testdata("copter.bin"), &dir, Some("ATT"), false).expect("export");
 
-    let log = LogFile::open(&testdata("copter.bin")).unwrap();
+    let log = Log::open(&testdata("copter.bin")).unwrap();
     let base = log.time_base().expect("corpus log has a time base");
 
     let batches = read_all(&dir.join("ATT.parquet"));
@@ -120,7 +120,7 @@ fn strings_and_arrays_round_trip() {
     parquet_export::export(&testdata("copter-isbd.bin"), &dir, Some("MSG,ISBD"), false)
         .expect("export");
 
-    let log = LogFile::open(&testdata("copter-isbd.bin")).unwrap();
+    let log = Log::open(&testdata("copter-isbd.bin")).unwrap();
 
     // MSG.Message survives as utf8
     let expected_first = log
@@ -143,7 +143,7 @@ fn strings_and_arrays_round_trip() {
     // ISBD.x survives as fixed-size-list<int16, 32>, bitwise
     let expected = columns::get_array_column(&log, "ISBD", "x").unwrap();
     let batches = read_all(&dir.join("ISBD.parquet"));
-    let total: usize = batches.iter().map(|b| b.num_rows()).sum();
+    let total: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
     assert_eq!(total as u64, expected.rows);
 
     let mut row = 0usize;
@@ -179,7 +179,7 @@ fn split_instances_partitions_imu() {
     let dir = export_dir("split");
     parquet_export::export(&testdata("copter.bin"), &dir, Some("IMU"), true).expect("export");
 
-    let log = LogFile::open(&testdata("copter.bin")).unwrap();
+    let log = Log::open(&testdata("copter.bin")).unwrap();
     let all = columns::get_columns(&log, "IMU", &["GyrX"]).unwrap();
 
     assert!(
@@ -197,7 +197,7 @@ fn split_instances_partitions_imu() {
         );
 
         let batches = read_all(&dir.join(format!("IMU_{instance}.parquet")));
-        let rows: usize = batches.iter().map(|b| b.num_rows()).sum();
+        let rows: usize = batches.iter().map(arrow_array::RecordBatch::num_rows).sum();
         assert_eq!(rows as u64, expected.rows, "instance {instance}");
 
         let mut row = 0usize;
@@ -236,7 +236,7 @@ fn full_export_row_counts_match_index() {
         let dir = export_dir(name);
         parquet_export::export(&testdata(name), &dir, None, false).expect(name);
 
-        let log = LogFile::open(&testdata(name)).unwrap();
+        let log = Log::open(&testdata(name)).unwrap();
         let mut expected = 0u64;
         for record in log.records() {
             if log.name_to_id.get(&record.fmt.name) == Some(&record.fmt.id) {

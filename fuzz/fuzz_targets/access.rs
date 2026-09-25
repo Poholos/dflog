@@ -5,11 +5,11 @@
 // instance-filtered column path (offset arithmetic driven by untrusted
 // FMTU '#' positions). These surfaces postdate the first fuzz campaign.
 
-use dflog::{columns, LogFile};
+use dflog::{Log, columns};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let log = LogFile::open_bytes(data);
+    let log = Log::from_bytes(data);
     for record in log.records().take(256) {
         let _ = record.values();
     }
@@ -28,7 +28,8 @@ fuzz_target!(|data: &[u8]| {
             if !labels.is_empty() {
                 for instance in [0i64, 1, -1] {
                     let _ = columns::get_columns_filtered(&log, name, &labels, Some(instance));
-                    let _ = columns::get_array_column_filtered(&log, name, labels[0], Some(instance));
+                    let _ =
+                        columns::get_array_column_filtered(&log, name, labels[0], Some(instance));
                 }
             }
         }

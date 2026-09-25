@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use crate::access::Value;
-use crate::{field_size, FmtDef, FMT_PAYLOAD_LEN, FMT_TYPE, HEAD_BYTE1, HEAD_BYTE2};
+use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, FmtDef, HEAD_BYTE1, HEAD_BYTE2, field_size};
 
 /// Why a definition or a record could not be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +84,14 @@ impl LogWriter {
     /// format allows it; the new definition applies from here on. An id
     /// redefined under another name no longer answers to the old name, as
     /// in the scan, so no record can be written with a stale layout.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::BadDefinition`] when the id is `FMT`'s own, the name or
+    /// labels are not visible ASCII that fits the `FMT` layout, the format
+    /// is empty or longer than 16 characters, the labels do not pair up with
+    /// the format characters, a format character is unknown, or the record
+    /// would exceed the one-byte length.
     pub fn define(
         &mut self,
         id: u8,
@@ -135,7 +143,10 @@ impl LogWriter {
             length: 3 + fields_len,
             name: name.to_string(),
             format: format.to_string(),
-            labels: labels.iter().map(|l| l.to_string()).collect(),
+            labels: labels
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
         };
         self.write_fmt(&def);
         self.defs
@@ -148,6 +159,13 @@ impl LogWriter {
     /// order. Integer fields take `I64` or `U64` values within their range,
     /// or an `F64` holding a whole number; float and scaled fields take
     /// `F64`; strings take `Str` that fit; `a` takes exactly 32 `Shorts`.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError::UnknownType`] for a name not defined, or defined and
+    /// since dropped by a redefinition of its id; [`WriteError::FieldCount`]
+    /// for the wrong number of values; [`WriteError::BadValue`] for a value
+    /// its field cannot hold.
     pub fn record(&mut self, name: &str, values: &[Value]) -> Result<(), WriteError> {
         let def = self
             .defs
@@ -353,7 +371,7 @@ fn round_shift(value: u32, shift: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::columns::half_to_f32;
-    use crate::{scan, LogFile};
+    use crate::{Log, scan};
 
     #[test]
     fn a_new_writer_holds_only_the_fmt_of_fmt() {
@@ -398,8 +416,8 @@ mod tests {
             Value::F64(-2.0),
             Value::F64(-12.34),
             Value::F64(655.35),
-            Value::F64(-21474836.48),
-            Value::F64(42949672.95),
+            Value::F64(-21_474_836.48),
+            Value::F64(42_949_672.95),
             Value::F64(47.3566),
             Value::Str("ab".into()),
             Value::Str("sixteen chars!!!".into()),
@@ -409,7 +427,7 @@ mod tests {
         w.record("INTS", &ints).unwrap();
         w.record("REAL", &reals).unwrap();
 
-        let log = LogFile::from_source(w.into_bytes().into());
+        let log = Log::from_source(w.into_bytes().into());
         assert_eq!(log.stats.rejected_fmts, 0);
         for (name, expected) in [("INTS", &ints), ("REAL", &reals)] {
             let record = log.records_of(&[name]).next().expect("one record");
@@ -433,9 +451,10 @@ mod tests {
             })
         );
         assert!(w.record("INT", &[Value::F64(7.5), Value::I64(0)]).is_err());
-        assert!(w
-            .record("INT", &[Value::Str("7".into()), Value::I64(0)])
-            .is_err());
+        assert!(
+            w.record("INT", &[Value::Str("7".into()), Value::I64(0)])
+                .is_err()
+        );
     }
 
     #[test]
@@ -445,17 +464,20 @@ mod tests {
         let big = 2f64.powi(62);
         w.record("BIG", &[Value::F64(-big), Value::F64(big)])
             .unwrap();
-        assert!(w
-            .record("BIG", &[Value::F64(0.0), Value::F64(1e30)])
-            .is_err());
-        assert!(w
-            .record("BIG", &[Value::F64(f64::INFINITY), Value::F64(0.0)])
-            .is_err());
-        assert!(w
-            .record("BIG", &[Value::F64(0.0), Value::F64(f64::NAN)])
-            .is_err());
+        assert!(
+            w.record("BIG", &[Value::F64(0.0), Value::F64(1e30)])
+                .is_err()
+        );
+        assert!(
+            w.record("BIG", &[Value::F64(f64::INFINITY), Value::F64(0.0)])
+                .is_err()
+        );
+        assert!(
+            w.record("BIG", &[Value::F64(0.0), Value::F64(f64::NAN)])
+                .is_err()
+        );
 
-        let log = LogFile::from_source(w.into_bytes().into());
+        let log = Log::from_source(w.into_bytes().into());
         let record = log.records_of(&["BIG"]).next().expect("one record");
         assert_eq!(record.value("A"), Some(Value::I64(-(1i64 << 62))));
         assert_eq!(record.value("B"), Some(Value::U64(1u64 << 62)));
@@ -465,14 +487,25 @@ mod tests {
     fn strings_must_fit_their_field() {
         let mut w = LogWriter::new();
         w.define(1, "STR", "nZ", &["A", "B"]).unwrap();
-        assert!(w
-            .record("STR", &[Value::Str("abcde".into()), Value::Str("".into())])
-            .is_err());
-        w.record("STR", &[Value::Str("".into()), Value::Str("x".repeat(64))])
-            .unwrap();
-        assert!(w
-            .record("STR", &[Value::Str("".into()), Value::Str("x".repeat(65))])
-            .is_err());
+        assert!(
+            w.record(
+                "STR",
+                &[Value::Str("abcde".into()), Value::Str(String::new())]
+            )
+            .is_err()
+        );
+        w.record(
+            "STR",
+            &[Value::Str(String::new()), Value::Str("x".repeat(64))],
+        )
+        .unwrap();
+        assert!(
+            w.record(
+                "STR",
+                &[Value::Str(String::new()), Value::Str("x".repeat(65))]
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -491,9 +524,10 @@ mod tests {
                 given: 1,
             })
         );
-        assert!(w
-            .record("TWO", &[Value::U64(1), Value::Shorts(vec![0; 32])])
-            .is_err());
+        assert!(
+            w.record("TWO", &[Value::U64(1), Value::Shorts(vec![0; 32])])
+                .is_err()
+        );
     }
 
     #[test]
@@ -502,6 +536,11 @@ mod tests {
         assert!(w.define(FMT_TYPE, "FMT", "B", &["A"]).is_err());
         assert!(w.define(1, "TOOLONG", "B", &["A"]).is_err());
         assert!(w.define(1, "AAA", "", &[]).is_err());
+        // 16 format characters fill the FMT field; a 17th does not fit
+        let labels: Vec<String> = (b'A'..=b'Q').map(|c| char::from(c).to_string()).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        assert!(w.define(1, "AAA", &"B".repeat(17), &labels).is_err());
+        w.define(2, "SIXT", &"B".repeat(16), &labels[..16]).unwrap();
         assert!(w.define(1, "AAA", "BB", &["A"]).is_err());
         assert!(w.define(1, "AAA", "x", &["A"]).is_err());
         assert!(w.define(1, "AAA", "B", &[&"L".repeat(65)]).is_err());
@@ -540,7 +579,7 @@ mod tests {
         w.define(2, "DDD", "B", &["D"]).unwrap();
         assert_eq!(w.definition("CCC").map(|d| d.id), Some(3));
 
-        let log = LogFile::from_source(w.into_bytes().into());
+        let log = Log::from_source(w.into_bytes().into());
         assert_eq!(log.stats, crate::ScanStats::default());
         assert_eq!(log.records_of(&["BBB"]).count(), 1);
     }
@@ -552,7 +591,7 @@ mod tests {
         w.record("AAA", &[Value::U64(1)]).unwrap();
         w.define(1, "AAA", "H", &["A"]).unwrap();
         w.record("AAA", &[Value::U64(1000)]).unwrap();
-        let log = LogFile::from_source(w.into_bytes().into());
+        let log = Log::from_source(w.into_bytes().into());
         assert_eq!(log.index.types, vec![FMT_TYPE, FMT_TYPE, 1, FMT_TYPE, 1]);
         assert_eq!(log.fmts[&1].format, "H");
     }

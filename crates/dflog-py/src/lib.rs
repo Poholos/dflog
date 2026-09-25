@@ -7,10 +7,10 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIOError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use pyo3::IntoPyObjectExt;
 
 use numpy::prelude::*;
 
@@ -18,8 +18,8 @@ use dflog::access::Value;
 use dflog::columns::{self, ColumnError};
 use dflog::units::UnitsTable;
 
-fn column_err(e: ColumnError) -> PyErr {
-    match &e {
+fn column_err(e: &ColumnError) -> PyErr {
+    match e {
         ColumnError::UnknownType(_) | ColumnError::UnknownField { .. } => {
             PyKeyError::new_err(e.to_string())
         }
@@ -45,12 +45,12 @@ type ArrayColumnResult<'py> = (
 
 /// An opened, indexed dataflash log.
 #[pyclass(frozen, module = "dflog")]
-struct LogFile {
-    inner: dflog::LogFile,
+struct Log {
+    inner: dflog::Log,
     units: OnceLock<UnitsTable>,
 }
 
-impl LogFile {
+impl Log {
     fn units_table(&self) -> &UnitsTable {
         self.units.get_or_init(|| self.inner.units())
     }
@@ -87,12 +87,16 @@ impl LogFile {
 }
 
 #[pymethods]
-impl LogFile {
+impl Log {
     #[new]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "pyo3 hands arguments over as owned values"
+    )]
     fn new(path: std::path::PathBuf) -> PyResult<Self> {
-        let inner = dflog::LogFile::open(&path)
+        let inner = dflog::Log::open(&path)
             .map_err(|e| PyIOError::new_err(format!("{}: {e}", path.display())))?;
-        Ok(LogFile {
+        Ok(Log {
             inner,
             units: OnceLock::new(),
         })
@@ -101,8 +105,8 @@ impl LogFile {
     /// Open a log already held in memory.
     #[staticmethod]
     fn from_bytes(data: Vec<u8>) -> Self {
-        LogFile {
-            inner: dflog::LogFile::from_source(data.into()),
+        Log {
+            inner: dflog::Log::from_source(data.into()),
             units: OnceLock::new(),
         }
     }
@@ -143,6 +147,10 @@ impl LogFile {
     /// "lineno" int64 array of global record indexes. `instance` limits the
     /// rows to one instance value (e.g. IMU instance 1).
     #[pyo3(signature = (type_name, fields, instance=None))]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "pyo3 hands arguments over as owned values"
+    )]
     fn columns<'py>(
         &self,
         py: Python<'py>,
@@ -152,7 +160,7 @@ impl LogFile {
     ) -> PyResult<Bound<'py, PyDict>> {
         let refs: Vec<&str> = fields.iter().map(String::as_str).collect();
         let cols = columns::get_columns_filtered(&self.inner, type_name, &refs, instance)
-            .map_err(column_err)?;
+            .map_err(|e| column_err(&e))?;
 
         let rows = cols.rows as usize;
         let out = PyDict::new(py);
@@ -165,7 +173,7 @@ impl LogFile {
         Ok(out)
     }
 
-    /// Decode an `a` (int16[32]) field into a rows x 32 numpy int16 array;
+    /// Decode an `a` (`int16[32]`) field into a rows x 32 numpy int16 array;
     /// returns (lineno array, samples array). `instance` limits the rows to
     /// one instance value.
     #[pyo3(signature = (type_name, field, instance=None))]
@@ -177,7 +185,7 @@ impl LogFile {
         instance: Option<i64>,
     ) -> PyResult<ArrayColumnResult<'py>> {
         let col = columns::get_array_column_filtered(&self.inner, type_name, field, instance)
-            .map_err(column_err)?;
+            .map_err(|e| column_err(&e))?;
         let rows = col.rows as usize;
         let elems = col.values.len().checked_div(rows).unwrap_or(32);
 
@@ -230,7 +238,8 @@ impl LogFile {
             return Ok(Vec::new());
         };
 
-        let cols = columns::get_columns(&self.inner, type_name, &[&label]).map_err(column_err)?;
+        let cols =
+            columns::get_columns(&self.inner, type_name, &[&label]).map_err(|e| column_err(&e))?;
         let mut values: Vec<i64> = cols.values.iter().map(|&v| v as i64).collect();
         values.sort_unstable();
         values.dedup();
@@ -251,14 +260,14 @@ impl LogFile {
     }
 
     fn __repr__(&self) -> String {
-        format!("LogFile({} records)", self.inner.index.len())
+        format!("Log({} records)", self.inner.index.len())
     }
 }
 
 /// Iterator over decoded messages; each item owns its data.
 #[pyclass(module = "dflog")]
 struct MessagesIter {
-    log: Py<LogFile>,
+    log: Py<Log>,
     pos: usize,
     filter: Option<[bool; 256]>,
 }
@@ -274,10 +283,10 @@ impl MessagesIter {
         while self.pos < log.inner.index.types.len() {
             let i = self.pos;
             self.pos += 1;
-            if let Some(filter) = &self.filter {
-                if !filter[log.inner.index.types[i] as usize] {
-                    continue;
-                }
+            if let Some(filter) = &self.filter
+                && !filter[log.inner.index.types[i] as usize]
+            {
+                continue;
             }
             let Some(record) = log.inner.record_at(i) else {
                 continue;
@@ -302,13 +311,13 @@ impl MessagesIter {
     }
 }
 
-/// One decoded log message: field access by name, plus type/lineno/time_us.
+/// One decoded log message: field access by name, plus `type/lineno/time_us`.
 #[pyclass(frozen, module = "dflog")]
 struct Message {
     type_name: String,
     #[pyo3(get)]
     lineno: u64,
-    /// TimeUS in microseconds, when the message has that field
+    /// `TimeUS` in microseconds, when the message has that field
     #[pyo3(get)]
     time_us: Option<f64>,
     data: Py<PyDict>,
@@ -381,7 +390,7 @@ impl TimeBase {
 // Named apart from the module so that `dflog::` above stays the library crate.
 #[pymodule(name = "dflog")]
 fn python_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<LogFile>()?;
+    m.add_class::<Log>()?;
     m.add_class::<MessagesIter>()?;
     m.add_class::<Message>()?;
     m.add_class::<TimeBase>()?;

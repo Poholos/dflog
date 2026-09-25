@@ -7,6 +7,10 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 description = "ArduPilot dataflash (.bin) log parsing and indexing"
+readme = "README.md"
+# The integration tests read the SITL corpus in the repository's testdata
+# folder, which the package does not carry.
+exclude = ["tests/"]
 keywords = ["ardupilot", "dataflash", "log", "parser"]
 categories = ["parser-implementations", "aerospace::drones"]
 

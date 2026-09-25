@@ -18,8 +18,8 @@
 //! than the host's current date, so an old log converts the same way years
 //! later. Equal for every log recorded since 2017.
 
+use crate::Log;
 use crate::access::Record;
-use crate::LogFile;
 
 /// GPS->UTC leap second table: (gps week the count became effective, count).
 /// GPS time began 1980-01-06 already 0 ahead; entries are cumulative.
@@ -111,7 +111,7 @@ impl TimeBase {
     }
 }
 
-impl LogFile {
+impl Log {
     /// Establish the wall-clock correlation from the first qualifying GPS
     /// record (GPS, GPS2 or GPSB, in log order; see the module docs). None
     /// when no record qualifies.
@@ -127,11 +127,11 @@ mod tests {
     use crate::testutil::{concat, fmt, record};
     use std::path::PathBuf;
 
-    fn corpus(name: &str) -> LogFile {
+    fn corpus(name: &str) -> Log {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata")
             .join(name);
-        LogFile::open(&path).expect("corpus log")
+        Log::open(&path).expect("corpus log")
     }
 
     /// GPS week 2300 at 1000 ms into the week, 18 leap seconds behind UTC
@@ -176,7 +176,7 @@ mod tests {
             gps(1, 3_500_999, 3, WEEK_MS_IN, WEEK),
             gps(1, 4_000_000, 4, WEEK_MS_IN + 500, WEEK),
         ]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -202,7 +202,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -226,7 +226,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(
             log.time_base(),
             Some(TimeBase {
@@ -249,7 +249,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(log.time_base().map(|b| b.ms_offset), Some(2000));
     }
 
@@ -260,7 +260,7 @@ mod tests {
             parts.push(gps(1, i * 1000, 1, 0, 0));
         }
         parts.push(gps(1, 9_000_000, 3, WEEK_MS_IN, WEEK));
-        let log = LogFile::open_bytes(&concat(&parts));
+        let log = Log::from_bytes(&concat(&parts));
         assert_eq!(log.time_base().map(|b| b.ms_offset), Some(9000));
     }
 
@@ -275,7 +275,7 @@ mod tests {
             ),
         ];
         for (case, rec) in cases {
-            let log = LogFile::open_bytes(&concat(&[gps_fmt(1, "GPS"), rec]));
+            let log = Log::from_bytes(&concat(&[gps_fmt(1, "GPS"), rec]));
             assert_eq!(log.time_base(), None, "{case}");
         }
     }
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn a_log_without_gps_records_has_no_base() {
         let data = concat(&[fmt(1, "ATT", "Qf", "TimeUS,Roll"), record(1, &[0u8; 12])]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(log.time_base(), None);
     }
 
@@ -300,7 +300,7 @@ mod tests {
                 ]),
             ),
         ]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(log.time_base(), None);
     }
 

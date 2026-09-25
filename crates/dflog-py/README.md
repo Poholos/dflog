@@ -7,7 +7,7 @@ arrays — with a DFReader-style message iterator for migration.
 ```python
 import dflog
 
-log = dflog.LogFile("flight.bin")
+log = dflog.Log("flight.bin")
 log.types                                # {"ATT": 196, "GPS": 62, ...}
 log.format("GPS")                        # fields, format chars, units, multipliers
 

@@ -2,5 +2,6 @@
 /fuzz/corpus/
 /fuzz/artifacts/
 /fuzz/Cargo.lock
+/fuzz/target/
 __pycache__/
 *.pyd

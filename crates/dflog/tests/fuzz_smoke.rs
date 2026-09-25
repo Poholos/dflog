@@ -5,9 +5,9 @@
 //! fuzz/ at the repository root (cargo fuzz, run under WSL); anything it
 //! finds gets distilled into a case here.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use dflog::{columns, render, scan, LogFile};
+use dflog::{Log, columns, render, scan};
 
 /// xorshift64* - deterministic, no external deps, no wall clock
 struct Rng(u64);
@@ -19,7 +19,7 @@ impl Rng {
         x ^= x << 25;
         x ^= x >> 27;
         self.0 = x;
-        x.wrapping_mul(0x2545F4914F6CDD1D)
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -28,7 +28,7 @@ impl Rng {
 }
 
 fn mutate(data: &mut Vec<u8>, rng: &mut Rng) {
-    for _ in 0..1 + rng.below(16) {
+    for _ in 0..=rng.below(16) {
         match rng.below(6) {
             0 => {
                 // flip a byte
@@ -44,7 +44,7 @@ fn mutate(data: &mut Vec<u8>, rng: &mut Rng) {
             2 => {
                 // insert random bytes
                 let at = rng.below(data.len() + 1);
-                for _ in 0..1 + rng.below(8) {
+                for _ in 0..=rng.below(8) {
                     data.insert(at, rng.next() as u8);
                 }
             }
@@ -89,11 +89,16 @@ fn exercise(data: &[u8]) {
     let mut sink = std::io::sink();
     let _ = render::convert(data, &mut sink);
 
-    let log = LogFile::open_bytes(data);
+    let log = Log::from_bytes(data);
     let names: Vec<String> = log.name_to_id.keys().cloned().collect();
     for name in names.iter().take(8) {
         if let Some(fmt) = log.name_to_id.get(name).and_then(|id| log.fmts.get(id)) {
-            let labels: Vec<&str> = fmt.labels.iter().map(|s| s.as_str()).take(3).collect();
+            let labels: Vec<&str> = fmt
+                .labels
+                .iter()
+                .map(std::string::String::as_str)
+                .take(3)
+                .collect();
             if !labels.is_empty() {
                 let _ = columns::get_columns(&log, name, &labels);
                 let _ = columns::get_array_column(&log, name, labels[0]);
@@ -126,7 +131,7 @@ fn seeds() -> Vec<Vec<u8>> {
 #[test]
 fn mutated_inputs_never_panic() {
     let seeds = seeds();
-    let mut rng = Rng(0x9E3779B97F4A7C15);
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
 
     for iteration in 0..3000u32 {
         let mut data = seeds[rng.below(seeds.len())].clone();

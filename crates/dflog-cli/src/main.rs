@@ -1,6 +1,8 @@
 //! `dflog` - ArduPilot dataflash (.bin) log tool.
 //!
 //! Commands:
+//!
+//! ```text
 //!   dflog info <log.bin>                     summary: records, types, formats
 //!   dflog dump <log.bin> <TYPE> <F1,F2,..>   numeric columns as CSV to stdout
 //!   dflog convert <log.bin> <out.log>        text conversion to the .log
@@ -10,13 +12,14 @@
 //!                                            type, or per instance value
 //!                                            with --split-instances (builds
 //!                                            with --features parquet)
+//! ```
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use dflog::{columns, render, LogFile, Source};
+use dflog::{Log, ScanStats, Source, columns, render};
 
 #[cfg(feature = "parquet")]
 mod parquet_export;
@@ -64,8 +67,27 @@ fn main() -> ExitCode {
     }
 }
 
-fn open(path: &Path) -> Result<LogFile, String> {
-    LogFile::open(path).map_err(|e| format!("{}: {e}", path.display()))
+fn open(path: &Path) -> Result<Log, String> {
+    Log::open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What the scan skipped, one note each; nothing for a clean log. Counts
+/// follow a colon so the wording holds for one as for many.
+fn skipped(stats: &ScanStats) -> Vec<String> {
+    let mut notes = Vec::new();
+    if stats.unknown_type_records > 0 {
+        notes.push(format!(
+            "unknown-type headers skipped: {}",
+            stats.unknown_type_records
+        ));
+    }
+    if stats.rejected_fmts > 0 {
+        notes.push(format!("malformed FMT records: {}", stats.rejected_fmts));
+    }
+    if stats.truncated {
+        notes.push("the last record is truncated".to_string());
+    }
+    notes
 }
 
 #[cfg(feature = "parquet")]
@@ -122,13 +144,12 @@ fn info(path: &Path) -> Result<(), String> {
         );
     }
 
-    let unknown: u64 = (0u16..256)
-        .filter(|&i| !log.fmts.contains_key(&(i as u8)) && i as u8 != 0x80)
-        .map(|i| counts[i as usize])
-        .sum();
-    if unknown > 0 {
+    let notes = skipped(&log.stats);
+    if !notes.is_empty() {
         println!();
-        println!("records of unknown type: {unknown}");
+        for note in notes {
+            println!("{note}");
+        }
     }
 
     Ok(())
@@ -168,18 +189,9 @@ fn convert(path: &Path, out_path: &Path) -> Result<(), String> {
     let stats = render::convert(&source, &mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
 
-    eprint!("{} records", stats.records);
-    if stats.scan.unknown_type_records > 0 {
-        eprint!(
-            ", {} headers of unknown types skipped",
-            stats.scan.unknown_type_records
-        );
-    }
-    if stats.scan.rejected_fmts > 0 {
-        eprint!(", {} malformed FMT records", stats.scan.rejected_fmts);
-    }
-    if stats.scan.truncated {
-        eprint!(", the last record is truncated");
+    eprint!("records: {}", stats.records);
+    for note in skipped(&stats.scan) {
+        eprint!(", {note}");
     }
     eprintln!();
     Ok(())

@@ -11,7 +11,7 @@ if "%DFLOG_PY%"=="" set DFLOG_PY=python
 
 cargo build --release -p dflog-py || exit /b 1
 if not exist "%TEMP%\dflog-py-test" mkdir "%TEMP%\dflog-py-test"
-copy /y ..\..\target\release\dflog.dll "%TEMP%\dflog-py-test\dflog.pyd" >nul || exit /b 1
+copy /y ..\..\target\release\dflog_py.dll "%TEMP%\dflog-py-test\dflog.pyd" >nul || exit /b 1
 
 set PYTHONPATH=%TEMP%\dflog-py-test
 "%DFLOG_PY%" tests\test_dflog.py || exit /b 1

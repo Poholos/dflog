@@ -5,3 +5,6 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+# Product names that doc_markdown would otherwise put in code formatting.
+# ".." keeps clippy's default list.
+doc-valid-idents = ["ArduPilot", ".."]

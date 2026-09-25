@@ -35,6 +35,11 @@ use std::path::Path;
 #[cfg(feature = "mmap")]
 use memmap2::Mmap;
 
+// the README's examples compile, and the writer example runs, as doctests
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod access;
 pub mod columns;
 pub mod render;
@@ -56,12 +61,12 @@ pub fn field_size(code: u8) -> Option<usize> {
     Some(match code {
         b'b' | b'B' | b'M' => 1,
         b'h' | b'H' | b'c' | b'C' | b'g' => 2,
-        b'i' | b'I' | b'e' | b'E' | b'L' | b'f' => 4,
+        // `n` is a four-character string
+        b'i' | b'I' | b'e' | b'E' | b'L' | b'f' | b'n' => 4,
         b'q' | b'Q' | b'd' => 8,
-        b'n' => 4,
         b'N' => 16,
-        b'Z' => 64,
-        b'a' => 64,
+        // `Z` is a 64-character string, `a` 32 int16 samples
+        b'Z' | b'a' => 64,
         _ => return None,
     })
 }
@@ -106,7 +111,7 @@ impl FmtDef {
             format: "BBnNZ".into(),
             labels: ["Type", "Length", "Name", "Format", "Columns"]
                 .iter()
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .collect(),
         }
     }
@@ -181,10 +186,11 @@ impl Scan {
     fn accept(&mut self, def: FmtDef) {
         // a type redefined under another name no longer answers to the old
         // one, unless that name has since moved to a different type
-        if let Some(old) = self.fmts.get(&def.id) {
-            if old.name != def.name && self.name_to_id.get(&old.name) == Some(&def.id) {
-                self.name_to_id.remove(&old.name);
-            }
+        if let Some(old) = self.fmts.get(&def.id)
+            && old.name != def.name
+            && self.name_to_id.get(&old.name) == Some(&def.id)
+        {
+            self.name_to_id.remove(&old.name);
         }
         self.name_to_id.insert(def.name.clone(), def.id);
         self.fmts.insert(def.id, def);
@@ -192,6 +198,11 @@ impl Scan {
 }
 
 /// Scan a complete in-memory log image.
+///
+/// # Panics
+///
+/// Never: the one `expect` converts a slice already cut to the `FMT`
+/// payload length.
 pub fn scan(data: &[u8]) -> Scan {
     let mut out = Scan::default();
     out.accept(FmtDef::fmt_message());
@@ -263,6 +274,10 @@ pub enum Source {
 impl Source {
     /// The contents of a log file: memory-mapped with the `mmap` feature,
     /// read into memory without it.
+    ///
+    /// # Errors
+    ///
+    /// Any error opening, reading or mapping the file.
     pub fn open(path: &Path) -> io::Result<Source> {
         #[cfg(feature = "mmap")]
         {
@@ -315,13 +330,17 @@ impl From<Vec<u8>> for Source {
 }
 
 /// Scan a log file.
+///
+/// # Errors
+///
+/// Any error from [`Source::open`].
 pub fn scan_file(path: &Path) -> io::Result<Scan> {
     Ok(scan(&Source::open(path)?))
 }
 
 /// A scanned log kept open for record and column queries.
 #[derive(Debug)]
-pub struct LogFile {
+pub struct Log {
     source: Source,
     pub index: LogIndex,
     /// accepted definitions by message type id, the last one per id winning
@@ -332,21 +351,26 @@ pub struct LogFile {
     pub stats: ScanStats,
 }
 
-impl LogFile {
+impl Log {
     /// Open a log file; see [`Source::open`].
-    pub fn open(path: &Path) -> io::Result<LogFile> {
+    ///
+    /// # Errors
+    ///
+    /// Any error from [`Source::open`]. A file that opens always scans: bytes
+    /// that are not a log produce an empty index, not an error.
+    pub fn open(path: &Path) -> io::Result<Log> {
         Ok(Self::from_source(Source::open(path)?))
     }
 
-    /// Open a copy of an in-memory log image.
-    pub fn open_bytes(data: &[u8]) -> LogFile {
+    /// Scan a copy of an in-memory log image; `from_source` avoids the copy.
+    pub fn from_bytes(data: &[u8]) -> Log {
         Self::from_source(Source::Memory(data.to_vec()))
     }
 
     /// Scan a source and keep it open.
-    pub fn from_source(source: Source) -> LogFile {
+    pub fn from_source(source: Source) -> Log {
         let scan = scan(&source);
-        LogFile {
+        Log {
             source,
             index: scan.index,
             fmts: scan.fmts,
@@ -639,9 +663,9 @@ mod tests {
     }
 
     #[test]
-    fn log_file_exposes_the_scan() {
+    fn a_log_exposes_the_scan() {
         let data = concat(&[fmt(1, "AAA", "B", "A"), record(1, &[1])]);
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert_eq!(log.index.types, vec![FMT_TYPE, 1]);
         assert_eq!(log.name_to_id["AAA"], 1);
         assert_eq!(log.stats, ScanStats::default());
@@ -650,14 +674,14 @@ mod tests {
 
     #[test]
     fn an_empty_log_has_no_data() {
-        let log = LogFile::open_bytes(&[]);
+        let log = Log::from_bytes(&[]);
         assert!(log.data().is_empty());
         assert!(log.index.is_empty());
 
         let path =
             std::env::temp_dir().join(format!("dflog-empty-source-{}.bin", std::process::id()));
         std::fs::write(&path, []).unwrap();
-        let opened = LogFile::open(&path).unwrap();
+        let opened = Log::open(&path).unwrap();
         assert!(opened.data().is_empty());
         assert!(scan_file(&path).unwrap().index.is_empty());
         std::fs::remove_file(&path).unwrap();
@@ -673,7 +697,7 @@ mod tests {
     fn a_source_from_a_vec_is_not_copied() {
         let data = concat(&[fmt(1, "AAA", "B", "A"), record(1, &[1])]);
         let ptr = data.as_ptr();
-        let log = LogFile::from_source(data.into());
+        let log = Log::from_source(data.into());
         assert_eq!(log.data().as_ptr(), ptr);
         assert_eq!(log.index.types, vec![FMT_TYPE, 1]);
     }
@@ -681,7 +705,7 @@ mod tests {
     #[test]
     fn open_reads_the_whole_file() {
         let data = std::fs::read(testdata("copter.bin")).unwrap();
-        let log = LogFile::open(&testdata("copter.bin")).unwrap();
+        let log = Log::open(&testdata("copter.bin")).unwrap();
         assert_eq!(log.data(), &*data);
     }
 }

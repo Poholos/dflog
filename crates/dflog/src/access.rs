@@ -7,7 +7,7 @@
 //! redefined with a longer layout.
 
 use crate::columns::half_to_f32;
-use crate::{FmtDef, LogFile};
+use crate::{FmtDef, Log};
 
 fn field_size(code: u8) -> usize {
     crate::field_size(code).unwrap_or(0)
@@ -20,7 +20,7 @@ pub enum Value {
     U64(u64),
     F64(f64),
     Str(String),
-    /// `a` format: int16[32] sample block
+    /// `a` format: `int16[32]` sample block
     Shorts(Vec<i16>),
 }
 
@@ -64,22 +64,22 @@ fn ascii_lossy_trim(bytes: &[u8]) -> String {
 fn decode_value(code: u8, payload: &[u8], at: usize) -> Option<Value> {
     let b = zero_padded64(payload, at);
     Some(match code {
-        b'b' => Value::I64((b[0] as i8) as i64),
-        b'B' | b'M' => Value::U64(b[0] as u64),
-        b'h' => Value::I64(i16::from_le_bytes([b[0], b[1]]) as i64),
-        b'H' => Value::U64(u16::from_le_bytes([b[0], b[1]]) as u64),
-        b'i' => Value::I64(i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as i64),
-        b'I' => Value::U64(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64),
+        b'b' => Value::I64(i64::from(b[0] as i8)),
+        b'B' | b'M' => Value::U64(u64::from(b[0])),
+        b'h' => Value::I64(i64::from(i16::from_le_bytes([b[0], b[1]]))),
+        b'H' => Value::U64(u64::from(u16::from_le_bytes([b[0], b[1]]))),
+        b'i' => Value::I64(i64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
+        b'I' => Value::U64(u64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
         b'q' => Value::I64(i64::from_le_bytes(b[..8].try_into().unwrap())),
         b'Q' => Value::U64(u64::from_le_bytes(b[..8].try_into().unwrap())),
-        b'f' => Value::F64(f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
+        b'f' => Value::F64(f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
         b'd' => Value::F64(f64::from_le_bytes(b[..8].try_into().unwrap())),
-        b'g' => Value::F64(half_to_f32(u16::from_le_bytes([b[0], b[1]])) as f64),
-        b'c' => Value::F64(i16::from_le_bytes([b[0], b[1]]) as f64 / 100.0),
-        b'C' => Value::F64(u16::from_le_bytes([b[0], b[1]]) as f64 / 100.0),
-        b'e' => Value::F64(i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0),
-        b'E' => Value::F64(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0),
-        b'L' => Value::F64(i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 10000000.0),
+        b'g' => Value::F64(f64::from(half_to_f32(u16::from_le_bytes([b[0], b[1]])))),
+        b'c' => Value::F64(f64::from(i16::from_le_bytes([b[0], b[1]])) / 100.0),
+        b'C' => Value::F64(f64::from(u16::from_le_bytes([b[0], b[1]])) / 100.0),
+        b'e' => Value::F64(f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0),
+        b'E' => Value::F64(f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0),
+        b'L' => Value::F64(f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 10_000_000.0),
         b'n' => Value::Str(ascii_lossy_trim(&b[..4])),
         b'N' => Value::Str(ascii_lossy_trim(&b[..16])),
         b'Z' => Value::Str(ascii_lossy_trim(&b[..64])),
@@ -102,7 +102,7 @@ pub struct Record<'a> {
     payload: &'a [u8],
 }
 
-impl<'a> Record<'a> {
+impl Record<'_> {
     pub fn type_name(&self) -> &str {
         &self.fmt.name
     }
@@ -140,7 +140,7 @@ impl<'a> Record<'a> {
 /// records in log order; `type_filter` limits to those type ids
 #[derive(Debug)]
 pub struct RecordIter<'a> {
-    log: &'a LogFile,
+    log: &'a Log,
     pos: usize,
     type_filter: Option<[bool; 256]>,
 }
@@ -152,10 +152,10 @@ impl<'a> Iterator for RecordIter<'a> {
         while self.pos < self.log.index.types.len() {
             let i = self.pos;
             self.pos += 1;
-            if let Some(filter) = &self.type_filter {
-                if !filter[self.log.index.types[i] as usize] {
-                    continue;
-                }
+            if let Some(filter) = &self.type_filter
+                && !filter[self.log.index.types[i] as usize]
+            {
+                continue;
             }
             if let Some(record) = self.log.record_at(i) {
                 return Some(record);
@@ -166,7 +166,7 @@ impl<'a> Iterator for RecordIter<'a> {
     }
 }
 
-impl LogFile {
+impl Log {
     /// the decodable record at position `i` of the scan index; None when
     /// out of range or the record's type has no FMT
     pub fn record_at(&self, i: usize) -> Option<Record<'_>> {
@@ -218,11 +218,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn corpus(name: &str) -> LogFile {
+    fn corpus(name: &str) -> Log {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata")
             .join(name);
-        LogFile::open(&path).expect("corpus log")
+        Log::open(&path).expect("corpus log")
     }
 
     /// record values must agree with the columnar decoders row for row
@@ -266,12 +266,14 @@ mod tests {
 
         // PARM names are 'N' strings
         let first_parm = log.records_of(&["PARM"]).next().expect("PARM record");
-        assert!(!first_parm
-            .value("Name")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .is_empty());
+        assert!(
+            !first_parm
+                .value("Name")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

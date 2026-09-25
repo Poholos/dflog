@@ -11,13 +11,13 @@
 //!   integers plainly; float via "G7", double (and the c/C/e/E/L scaled
 //!   fields) via "G15" - fixed notation unless the decimal exponent is < -4
 //!   or >= the precision, then `d.dddE+XX`
-//! - `n`/`N` strings map non-ASCII bytes to '?' (ASCIIEncoding) and trim NULs
+//! - `n`/`N` strings map non-ASCII bytes to '?' (`ASCIIEncoding`) and trim NULs
 //! - `Z` additionally escapes backslash, \n, \r, \t and control chars as \xHH
 //! - `a` renders as "[s0 s1 ... s31]"
 
 use std::io::{self, Write};
 
-use crate::{FmtDef, ScanStats, FMT_PAYLOAD_LEN, FMT_TYPE, HEADER_LEN};
+use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, FmtDef, HEADER_LEN, ScanStats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderStats {
@@ -35,6 +35,8 @@ pub struct RenderStats {
     reason = "`digits` is ASCII 0-9 by construction (extracted from `format!(\"{:.e}\")` output), so byte indexes are always char boundaries"
 )]
 fn layout_digits(negative: bool, digits: &str, exponent: i32, prec: usize) -> String {
+    use std::fmt::Write;
+
     let mut out = String::new();
     if negative {
         out.push('-');
@@ -52,7 +54,7 @@ fn layout_digits(negative: bool, digits: &str, exponent: i32, prec: usize) -> St
         } else {
             out.push('+');
         }
-        out.push_str(&format!("{:02}", exponent.abs()));
+        write!(out, "{:02}", exponent.abs()).unwrap();
     } else if exponent >= 0 {
         let int_len = exponent as usize + 1;
         if digits.len() <= int_len {
@@ -77,7 +79,7 @@ fn parse_sci(formatted: &str) -> (bool, String, i32) {
     let (mantissa, exp_str) = formatted.split_once('e').expect("exponent");
     let exponent: i32 = exp_str.parse().expect("exponent value");
     let negative = mantissa.starts_with('-');
-    let digits: String = mantissa.chars().filter(|c| c.is_ascii_digit()).collect();
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
     (negative, digits, exponent)
 }
 
@@ -88,7 +90,7 @@ fn parse_sci(formatted: &str) -> (bool, String, i32) {
 /// 60-digit margin makes the >=5 cutoff test exact for every double: a
 /// non-tie double cannot sit within 1e-40 of a decimal midpoint.
 pub(crate) fn format_significant_exact(value: f64, prec: usize) -> String {
-    let (negative, digit_str, mut exponent) = parse_sci(&format!("{:.59e}", value));
+    let (negative, digit_str, mut exponent) = parse_sci(&format!("{value:.59e}"));
     let mut digits: Vec<u8> = digit_str.bytes().map(|b| b - b'0').collect();
 
     if digits.len() > prec {
@@ -140,12 +142,12 @@ fn ulp_f64(value: f64) -> f64 {
 
 fn ulp_f32(value: f32) -> f64 {
     let bits = value.abs().to_bits();
-    (f32::from_bits(bits + 1) - f32::from_bits(bits)) as f64
+    f64::from(f32::from_bits(bits + 1) - f32::from_bits(bits))
 }
 
 /// .NET Framework "G" format with `prec` significant digits (G15 for
 /// double), invariant culture. Fast path: the shortest round-trip digits,
-/// when they are provably that output (see shortest_is_exact);
+/// when they are provably that output (see `shortest_is_exact`);
 /// otherwise the 60-digit reference path. Verified equivalent by the
 /// millions-of-bit-patterns property test below.
 pub fn format_significant(value: f64, prec: usize) -> String {
@@ -163,7 +165,7 @@ pub fn format_significant(value: f64, prec: usize) -> String {
         return "0".into();
     }
 
-    let (negative, digits, exponent) = parse_sci(&format!("{:e}", value));
+    let (negative, digits, exponent) = parse_sci(&format!("{value:e}"));
     if digits.len() <= prec && shortest_is_exact(ulp_f64(value), exponent, prec) {
         return layout_digits(negative, &digits, exponent, prec);
     }
@@ -189,15 +191,15 @@ fn format_significant_f32(value: f32) -> String {
         return "0".into();
     }
 
-    let (negative, digits, exponent) = parse_sci(&format!("{:e}", value));
+    let (negative, digits, exponent) = parse_sci(&format!("{value:e}"));
     if digits.len() <= 7 && shortest_is_exact(ulp_f32(value), exponent, 7) {
         return layout_digits(negative, &digits, exponent, 7);
     }
 
-    format_significant_exact(value as f64, 7)
+    format_significant_exact(f64::from(value), 7)
 }
 
-/// ASCIIEncoding semantics: bytes > 0x7F become '?', then trim NULs
+/// `ASCIIEncoding` semantics: bytes > 0x7F become '?', then trim NULs
 fn ascii_lossy_trim(bytes: &[u8]) -> String {
     let mapped: String = bytes
         .iter()
@@ -209,6 +211,8 @@ fn ascii_lossy_trim(bytes: &[u8]) -> String {
 /// `Z` text: ASCII with backslash, \n, \r, \t and the remaining control
 /// characters escaped; empty when the field holds only NULs
 fn escape_z(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+
     let s = ascii_lossy_trim(bytes);
     let s = s.replace('\\', "\\\\");
     let s = s.replace('\n', "\\n");
@@ -217,7 +221,7 @@ fn escape_z(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if (c as u32) < 32 || (c as u32) > 127 {
-            out.push_str(&format!("\\x{:02X}", c as u32 as u8));
+            write!(out, "\\x{:02X}", c as u32 as u8).unwrap();
         } else {
             out.push(c);
         }
@@ -250,23 +254,23 @@ fn render_field(code: u8, b: &[u8], out: &mut String) {
             u16::from_le_bytes([b[0], b[1]]),
         ))),
         b'c' => out.push_str(&format_significant(
-            i16::from_le_bytes([b[0], b[1]]) as f64 / 100.0,
+            f64::from(i16::from_le_bytes([b[0], b[1]])) / 100.0,
             15,
         )),
         b'C' => out.push_str(&format_significant(
-            u16::from_le_bytes([b[0], b[1]]) as f64 / 100.0,
+            f64::from(u16::from_le_bytes([b[0], b[1]])) / 100.0,
             15,
         )),
         b'e' => out.push_str(&format_significant(
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0,
+            f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0,
             15,
         )),
         b'E' => out.push_str(&format_significant(
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0,
+            f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0,
             15,
         )),
         b'L' => out.push_str(&format_significant(
-            i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 10000000.0,
+            f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 10_000_000.0,
             15,
         )),
         b'n' | b'N' => out.push_str(&ascii_lossy_trim(b)),
@@ -339,6 +343,15 @@ impl Definitions {
 
 /// Convert a binary log to its text form: one line per indexed record,
 /// CRLF-terminated.
+///
+/// # Errors
+///
+/// Any error writing to `out`.
+///
+/// # Panics
+///
+/// Never: every record the scan indexes has a definition in the replay of
+/// its `FMT` records; a test checks that the replay ends where the scan did.
 pub fn convert<W: Write>(data: &[u8], out: &mut W) -> io::Result<RenderStats> {
     let scan = crate::scan(data);
     let mut defs = Definitions::new();
@@ -383,7 +396,7 @@ mod tests {
         assert_eq!(format_significant(-12.34, 15), "-12.34");
         assert_eq!(format_significant(0.1, 15), "0.1");
         assert_eq!(
-            format_significant(1234567890123456.0, 15),
+            format_significant(1_234_567_890_123_456.0, 15),
             "1.23456789012346E+15"
         );
         assert_eq!(format_significant(0.00001, 15), "1E-05");
@@ -396,8 +409,8 @@ mod tests {
     fn g7_float_basics() {
         assert_eq!(format_significant_f32(0.0), "0");
         assert_eq!(format_significant_f32(1.5), "1.5");
-        assert_eq!(format_significant_f32(1.2345678), "1.234568");
-        assert_eq!(format_significant_f32(12345678.0), "1.234568E+07");
+        assert_eq!(format_significant_f32(1.234_567_8), "1.234568");
+        assert_eq!(format_significant_f32(12_345_678.0), "1.234568E+07");
         assert_eq!(format_significant_f32(-0.001), "-0.001");
         assert_eq!(format_significant_f32(0.00001), "1E-05");
         // exact decimal midpoint: .NET Framework rounds half away from zero
@@ -409,12 +422,12 @@ mod tests {
     /// for arbitrary bit patterns and for constructed near-tie values
     #[test]
     fn fast_path_matches_exact_path() {
-        let mut x: u64 = 0x243F6A8885A308D3;
+        let mut x: u64 = 0x243F_6A88_85A3_08D3;
         let mut next = move || {
             x ^= x >> 12;
             x ^= x << 25;
             x ^= x >> 27;
-            x.wrapping_mul(0x2545F4914F6CDD1D)
+            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
         };
 
         for _ in 0..500_000u32 {
@@ -433,7 +446,7 @@ mod tests {
             if f.is_finite() && f != 0.0 {
                 assert_eq!(
                     format_significant_f32(f),
-                    format_significant_exact(f as f64, 7),
+                    format_significant_exact(f64::from(f), 7),
                     "f32 {fbits:#x}"
                 );
             }
@@ -441,7 +454,7 @@ mod tests {
 
         // scaled-field shapes (int/100) and decimal midpoints at the cutoff
         for i in (i32::MIN..i32::MAX).step_by(9_999_991) {
-            let d = i as f64 / 100.0;
+            let d = f64::from(i) / 100.0;
             if d != 0.0 {
                 assert_eq!(
                     format_significant(d, 15),
@@ -451,10 +464,10 @@ mod tests {
             }
         }
 
-        for mid in [94502.125f32, 0.15625, 1.5, 2.5e-7, 123456.75, -94502.125] {
+        for mid in [94502.125f32, 0.15625, 1.5, 2.5e-7, 123_456.75, -94502.125] {
             assert_eq!(
                 format_significant_f32(mid),
-                format_significant_exact(mid as f64, 7),
+                format_significant_exact(f64::from(mid), 7),
                 "midpoint {mid}"
             );
         }

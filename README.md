@@ -35,9 +35,11 @@ cargo test              # includes the deterministic mutation-fuzz smoke test
 cargo test --features parquet -p dflog-cli
 ```
 
-The toolchain is pinned in `rust-toolchain.toml`; `cargo fmt`, `cargo
-clippy --workspace --all-targets --all-features` and `cargo deny check`
-must pass, as CI runs them. The Python extension has its own runner,
+The toolchain is pinned in `rust-toolchain.toml`. CI runs `cargo fmt
+--check` on the workspace and on `fuzz/`, `cargo clippy --workspace
+--all-targets --all-features` and `cargo doc --workspace --all-features
+--no-deps` with warnings as errors, and `cargo deny check`; all of them
+must pass. The Python extension has its own runner,
 `crates/dflog-py/run-tests.bat` (`run-tests.sh` on Linux and macOS); with
 pymavlink installed it also compares every record, field value and
 timestamp of the SITL corpus against pymavlink's `DFReader`, an

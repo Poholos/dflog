@@ -1,5 +1,5 @@
 //! Units and multipliers metadata from the log's own UNIT / MULT / FMTU
-//! records, exposed the way pymavlink's DFReader models it: pure metadata,
+//! records, exposed the way pymavlink's `DFReader` models it: pure metadata,
 //! looked up per message field. Nothing here changes how values decode -
 //! `access` and `columns` keep the format-char scaling; consumers apply
 //! multipliers themselves if they want SI values.
@@ -14,8 +14,8 @@
 
 use std::collections::HashMap;
 
+use crate::Log;
 use crate::access::Value;
-use crate::LogFile;
 
 /// units/multiplier metadata for one message field
 #[derive(Debug, Clone, PartialEq)]
@@ -79,16 +79,16 @@ impl UnitsTable {
     }
 }
 
-fn id_char(value: Option<Value>) -> Option<char> {
+fn id_char(value: Option<&Value>) -> Option<char> {
     // UNIT/MULT ids are logged as 'b' (int8); anything outside ASCII is
     // not a usable id
     match value {
-        Some(Value::I64(v)) if (0..=0x7F).contains(&v) => Some(v as u8 as char),
+        Some(&Value::I64(v)) if (0..=0x7F).contains(&v) => Some(v as u8 as char),
         _ => None,
     }
 }
 
-impl LogFile {
+impl Log {
     /// build the units/multipliers tables from the log's UNIT, MULT and
     /// FMTU records; empty tables when the log predates units metadata
     pub fn units(&self) -> UnitsTable {
@@ -98,14 +98,14 @@ impl LogFile {
             match record.type_name() {
                 "UNIT" => {
                     if let (Some(id), Some(Value::Str(label))) =
-                        (id_char(record.value("Id")), record.value("Label"))
+                        (id_char(record.value("Id").as_ref()), record.value("Label"))
                     {
                         table.unit_names.insert(id, label);
                     }
                 }
                 "MULT" => {
                     if let (Some(id), Some(Value::F64(mult))) =
-                        (id_char(record.value("Id")), record.value("Mult"))
+                        (id_char(record.value("Id").as_ref()), record.value("Mult"))
                     {
                         table.multipliers.insert(id, mult);
                     }
@@ -154,11 +154,11 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn corpus(name: &str) -> LogFile {
+    fn corpus(name: &str) -> Log {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata")
             .join(name);
-        LogFile::open(&path).expect("corpus log")
+        Log::open(&path).expect("corpus log")
     }
 
     /// values pinned from the ArduPilot-written tables in the SITL corpus
@@ -172,11 +172,11 @@ mod tests {
         // ArduPilot logs MULT factors through a float cast; the table
         // reports exactly what the log carries
         assert_eq!(lat.mult_id, Some('G'));
-        assert_eq!(lat.multiplier, Some(1e-7f32 as f64));
+        assert_eq!(lat.multiplier, Some(f64::from(1e-7f32)));
 
         let time_us = log.field_meta("ATT", "TimeUS").expect("ATT.TimeUS");
         assert_eq!(time_us.unit.as_deref(), Some("s"));
-        assert_eq!(time_us.multiplier, Some(1e-6f32 as f64));
+        assert_eq!(time_us.multiplier, Some(f64::from(1e-6f32)));
     }
 
     /// '-' in FMTU means "no annotation", not a table lookup
@@ -233,7 +233,7 @@ mod tests {
             }
         );
 
-        let empty = LogFile::open_bytes(&[]);
+        let empty = Log::from_bytes(&[]);
         assert!(empty.units().is_empty());
     }
 }

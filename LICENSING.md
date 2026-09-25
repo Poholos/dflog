@@ -9,6 +9,9 @@ either of
 at your option. You may use, modify and redistribute it under the terms of
 either license.
 
+The crates published to crates.io carry their own copies of both license
+texts; keep them identical to the ones at the repository root.
+
 ## Contributions
 
 Unless you explicitly state otherwise, any contribution you intentionally

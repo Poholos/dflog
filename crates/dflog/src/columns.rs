@@ -13,7 +13,7 @@
 //! through the text rendering: a float keeps every bit here, where a
 //! 7-significant-digit string would not.
 
-use crate::LogFile;
+use crate::Log;
 
 #[derive(Debug)]
 pub enum ColumnError {
@@ -27,7 +27,7 @@ pub enum ColumnError {
         field: String,
         code: char,
     },
-    /// field is not an `a` (int16[32]) array
+    /// field is not an `a` (`int16[32]`) array
     NotArray {
         field: String,
         code: char,
@@ -77,9 +77,9 @@ fn field_size(code: char) -> Option<usize> {
 
 pub(crate) fn half_to_f32(bits: u16) -> f32 {
     // IEEE 754 binary16 -> binary32
-    let sign = ((bits >> 15) & 1) as u32;
-    let exp = ((bits >> 10) & 0x1F) as u32;
-    let frac = (bits & 0x3FF) as u32;
+    let sign = u32::from((bits >> 15) & 1);
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let frac = u32::from(bits & 0x3FF);
     let out = match exp {
         0 => {
             if frac == 0 {
@@ -113,22 +113,22 @@ fn read_zero_padded(data: &[u8], start: usize, len: usize) -> [u8; 8] {
 fn decode(code: char, data: &[u8], at: usize) -> f64 {
     let b = read_zero_padded(data, at, field_size(code).unwrap_or(0));
     match code {
-        'b' => (b[0] as i8) as f64,
-        'B' | 'M' => b[0] as f64,
-        'h' => i16::from_le_bytes([b[0], b[1]]) as f64,
-        'H' => u16::from_le_bytes([b[0], b[1]]) as f64,
-        'i' => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
-        'I' => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+        'b' => f64::from(b[0] as i8),
+        'B' | 'M' => f64::from(b[0]),
+        'h' => f64::from(i16::from_le_bytes([b[0], b[1]])),
+        'H' => f64::from(u16::from_le_bytes([b[0], b[1]])),
+        'i' => f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        'I' => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])),
         'q' => i64::from_le_bytes(b) as f64,
         'Q' => u64::from_le_bytes(b) as f64,
-        'f' => f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64,
+        'f' => f64::from(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
         'd' => f64::from_le_bytes(b),
-        'g' => half_to_f32(u16::from_le_bytes([b[0], b[1]])) as f64,
-        'c' => i16::from_le_bytes([b[0], b[1]]) as f64 / 100.0,
-        'C' => u16::from_le_bytes([b[0], b[1]]) as f64 / 100.0,
-        'e' => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0,
-        'E' => u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 100.0,
-        'L' => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 / 10000000.0,
+        'g' => f64::from(half_to_f32(u16::from_le_bytes([b[0], b[1]]))),
+        'c' => f64::from(i16::from_le_bytes([b[0], b[1]])) / 100.0,
+        'C' => f64::from(u16::from_le_bytes([b[0], b[1]])) / 100.0,
+        'e' => f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0,
+        'E' => f64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 100.0,
+        'L' => f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 10_000_000.0,
         _ => f64::NAN,
     }
 }
@@ -136,7 +136,7 @@ fn decode(code: char, data: &[u8], at: usize) -> f64 {
 /// Row linenos of `id` records, optionally limited to one instance value
 /// (the field whose FMTU unit id is '#', compared on its decoded value).
 fn collect_rows(
-    log: &LogFile,
+    log: &Log,
     type_name: &str,
     id: u8,
     codes: &[char],
@@ -180,18 +180,26 @@ fn collect_rows(
 }
 
 /// Decode `fields` of every `type_name` record in the log.
-pub fn get_columns(
-    log: &LogFile,
-    type_name: &str,
-    fields: &[&str],
-) -> Result<Columns, ColumnError> {
+///
+/// # Errors
+///
+/// [`ColumnError::UnknownType`] or [`ColumnError::UnknownField`] for a name
+/// the log does not define, [`ColumnError::NotNumeric`] for a string or
+/// array field, and [`ColumnError::MalformedFormat`] when the type's labels
+/// and format characters do not pair up.
+pub fn get_columns(log: &Log, type_name: &str, fields: &[&str]) -> Result<Columns, ColumnError> {
     get_columns_filtered(log, type_name, fields, None)
 }
 
 /// Decode `fields` of `type_name` records, limited to one `instance` value
 /// when given (e.g. IMU instance 1); the whole log's records when None.
+///
+/// # Errors
+///
+/// As [`get_columns`], plus [`ColumnError::NoInstanceField`] when an
+/// instance is given for a type without an instance field.
 pub fn get_columns_filtered(
-    log: &LogFile,
+    log: &Log,
     type_name: &str,
     fields: &[&str],
     instance: Option<i64>,
@@ -254,7 +262,7 @@ pub fn get_columns_filtered(
     })
 }
 
-/// Elements per `a`-format field: int16_t[32].
+/// Elements per `a`-format field: `int16_t[32]`.
 pub const ARRAY_ELEMS: usize = 32;
 
 /// Row-major result: `values[row * ARRAY_ELEMS + elem]`.
@@ -265,9 +273,16 @@ pub struct ArrayColumn {
     pub values: Vec<i16>,
 }
 
-/// Decode the `a` (int16[32]) array `field` of every `type_name` record.
+/// Decode the `a` (`int16[32]`) array `field` of every `type_name` record.
+///
+/// # Errors
+///
+/// [`ColumnError::UnknownType`] or [`ColumnError::UnknownField`] for a name
+/// the log does not define, [`ColumnError::NotArray`] for a field that is
+/// not an `a` array, and [`ColumnError::MalformedFormat`] when the type's
+/// labels and format characters do not pair up.
 pub fn get_array_column(
-    log: &LogFile,
+    log: &Log,
     type_name: &str,
     field: &str,
 ) -> Result<ArrayColumn, ColumnError> {
@@ -275,8 +290,13 @@ pub fn get_array_column(
 }
 
 /// `get_array_column` limited to one `instance` value when given.
+///
+/// # Errors
+///
+/// As [`get_array_column`], plus [`ColumnError::NoInstanceField`] when an
+/// instance is given for a type without an instance field.
 pub fn get_array_column_filtered(
-    log: &LogFile,
+    log: &Log,
     type_name: &str,
     field: &str,
     instance: Option<i64>,
@@ -344,11 +364,11 @@ mod tests {
     use crate::write::LogWriter;
     use std::path::PathBuf;
 
-    fn corpus(name: &str) -> LogFile {
+    fn corpus(name: &str) -> Log {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../testdata")
             .join(name);
-        LogFile::open(&path).expect("corpus log")
+        Log::open(&path).expect("corpus log")
     }
 
     /// per-instance extractions must partition the unfiltered rows exactly
@@ -428,7 +448,7 @@ mod tests {
         let mut data = w.into_bytes();
         data.truncate(data.len() - 54);
 
-        let log = LogFile::open_bytes(&data);
+        let log = Log::from_bytes(&data);
         assert!(log.stats.truncated);
         let col = get_array_column(&log, "ISB", "x").unwrap();
         assert_eq!(col.rows, 1);
@@ -454,7 +474,7 @@ mod tests {
         )
         .unwrap();
 
-        let log = LogFile::open_bytes(w.bytes());
+        let log = Log::from_bytes(w.bytes());
         let cols = get_columns(&log, "TST", &["A", "B", "C"]).unwrap();
         assert_eq!(cols.rows, 1);
         assert_eq!(cols.linenos, vec![2]);

@@ -73,7 +73,7 @@ def check_log(path):
             problems.append("... more differences not listed")
 
     ref = DFReader.DFReader_binary(str(path))
-    ours = dflog.LogFile(str(path))
+    ours = dflog.Log(str(path))
     ref_msgs = read_all(ref)
     our_msgs = list(ours.messages())
 

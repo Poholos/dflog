@@ -1,10 +1,10 @@
 #![no_main]
 
-use dflog::{columns, LogFile};
+use dflog::{Log, columns};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let log = LogFile::open_bytes(data);
+    let log = Log::from_bytes(data);
     let names: Vec<String> = log.name_to_id.keys().cloned().collect();
     for name in names.iter().take(8) {
         if let Some(fmt) = log.name_to_id.get(name).and_then(|id| log.fmts.get(id)) {

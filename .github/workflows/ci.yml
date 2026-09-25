@@ -1,4 +1,4 @@
-# Every push and pull request: format, lints, tests, the mmap-free build
+# Every push and pull request: format, lints, docs, tests, the mmap-free build
 # (natively and for the web) and the dependency policy on Linux, the test
 # suite on Windows too. The toolchain comes from rust-toolchain.toml. The
 # Python extension does not link as a test binary, so its functional tests
@@ -27,10 +27,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Format
         if: runner.os == 'Linux'
-        run: cargo fmt --all --check
+        # the fuzz crate is outside the workspace, so --all does not reach it
+        run: |
+          cargo fmt --all --check
+          cargo fmt --manifest-path fuzz/Cargo.toml --check
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: Docs
+        if: runner.os == 'Linux'
+        run: cargo doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - name: Test
         run: cargo test --workspace --exclude dflog-py --all-features
       - name: Test without mmap

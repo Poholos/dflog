@@ -1,5 +1,6 @@
 [workspace]
-resolver = "2"
+# the edition 2024 resolver: dependency updates respect rust-version
+resolver = "3"
 members = ["crates/dflog", "crates/dflog-ffi", "crates/dflog-cli", "crates/dflog-py"]
 # dflog-py (the Python extension module) builds only when asked for
 # explicitly (cargo build -p dflog-py, or maturin); the default build and
@@ -11,7 +12,7 @@ exclude = ["fuzz"]
 # One version for every crate: a change to the core is a release of all
 # of them, and the FFI ABI number has to move with a version anyway.
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.98"
 authors = ["Ivan Petrouchtchak"]
 license = "MIT OR Apache-2.0"
@@ -22,11 +23,10 @@ repository = "https://github.com/Poholos/dflog"
 # against the local tree.
 dflog = { version = "0.1.0", path = "crates/dflog" }
 
-# Every crate opts in with `[lints] workspace = true`. Deliberately absent
-# for now: `clippy::pedantic` and `clippy::cargo` (to be weighed once the
-# scanner rewrite has landed), and `clippy::unwrap_used` (the no-panic
-# guarantee is enforced by the fuzz net and the FFI catch_unwind barrier
-# instead; production unwraps are infallible patterns).
+# Every crate opts in with `[lints] workspace = true`. Deliberately absent:
+# `clippy::unwrap_used` (the no-panic guarantee is enforced by the fuzz net
+# and the FFI catch_unwind barrier instead; production unwraps are
+# infallible patterns).
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
@@ -37,11 +37,31 @@ unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
 
 [workspace.lints.clippy]
+cargo = { level = "warn", priority = -1 }
 complexity = { level = "warn", priority = -1 }
 correctness = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
 perf = { level = "warn", priority = -1 }
 style = { level = "warn", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
+
+# Pedantic lints this code trips by design. A dataflash decoder converts
+# between the format's fixed-width fields and Rust's integer and float
+# types on every field; each such cast is bounded by the field's width, so
+# the cast lints would flag every decode without finding anything.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# `#[must_use]` goes where discarding a result is a likely bug (builders,
+# `Result`s already carry it), not on every pure getter.
+must_use_candidate = "allow"
+# Decoded values are compared exactly on purpose: a decoder must reproduce
+# the logged value bit for bit, and the tests hold it to that.
+float_cmp = "allow"
+# Two versions of one crate in the arrow tree are not ours to align, and the
+# lint would fail CI on the next dependency update that produces a pair.
+multiple_crate_versions = "allow"
 
 # Unfinished-work and process-exit markers may not ship in production code;
 # tests keep panics via clippy.toml.

@@ -11,7 +11,10 @@ description = "Python bindings for dflog (ArduPilot dataflash .bin logs)"
 publish = false
 
 [lib]
-name = "dflog"
+# Not `dflog`: the CLI's binary has that name, and on Windows their debug
+# symbol files would collide. The Python module is still `dflog`, set by
+# #[pymodule(name)] in the code and module-name in pyproject.toml.
+name = "dflog_py"
 crate-type = ["cdylib"]
 
 [dependencies]
