@@ -2,8 +2,8 @@
 //! a fast always-on regression net asserting that no input - corrupted,
 //! truncated, spliced or random - can panic the scanner, the column
 //! decoders or the text renderer. The coverage-guided campaign lives in
-//! rust/fuzz (cargo fuzz, run under WSL); anything it finds gets distilled
-//! into a case here.
+//! fuzz/ at the repository root (cargo fuzz, run under WSL); anything it
+//! finds gets distilled into a case here.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -83,8 +83,8 @@ fn mutate(data: &mut Vec<u8>, rng: &mut Rng) {
 
 /// run everything that parses over one input; must never panic
 fn exercise(data: &[u8]) {
-    let index = scan(data);
-    assert_eq!(index.offsets.len(), index.types.len());
+    let scanned = scan(data);
+    assert_eq!(scanned.index.offsets.len(), scanned.index.types.len());
 
     let mut sink = std::io::sink();
     let _ = render::convert(data, &mut sink);

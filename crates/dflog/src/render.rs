@@ -27,17 +27,7 @@ pub struct RenderStats {
 }
 
 fn field_size(code: u8) -> usize {
-    match code {
-        b'b' | b'B' | b'M' => 1,
-        b'h' | b'H' | b'c' | b'C' | b'g' => 2,
-        b'i' | b'I' | b'e' | b'E' | b'L' | b'f' => 4,
-        b'q' | b'Q' | b'd' => 8,
-        b'n' => 4,
-        b'N' => 16,
-        b'Z' => 64,
-        b'a' => 64,
-        _ => 0,
-    }
+    crate::field_size(code).unwrap_or(0)
 }
 
 /// lay out a trimmed significant-digit string under the .NET "G" rules:

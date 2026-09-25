@@ -6,8 +6,8 @@
 //!
 //! Decoding follows the format characters: little-endian primitives;
 //! `c`/`C`/`e`/`E` scaled by 1/100; `L` by 1e-7; `g` is an IEEE half; `M` is
-//! the raw mode byte; a record whose payload runs past end-of-file decodes
-//! the missing bytes as zero.
+//! the raw mode byte. Records are indexed complete, so zero-filled bytes only
+//! appear when a type was redefined with a longer layout.
 //!
 //! Deliberately, these are the *raw* decoded values, not values that went
 //! through the text rendering: a float keeps every bit here, where a
@@ -72,17 +72,7 @@ pub struct Columns {
 }
 
 fn field_size(code: char) -> Option<usize> {
-    Some(match code {
-        'b' | 'B' | 'M' => 1,
-        'h' | 'H' | 'c' | 'C' | 'g' => 2,
-        'i' | 'I' | 'e' | 'E' | 'L' | 'f' => 4,
-        'q' | 'Q' | 'd' => 8,
-        'n' => 4,
-        'N' => 16,
-        'Z' => 64,
-        'a' => 64,
-        _ => return None,
-    })
+    crate::field_size(u8::try_from(code).ok()?)
 }
 
 pub(crate) fn half_to_f32(bits: u16) -> f32 {
@@ -276,7 +266,6 @@ pub struct ArrayColumn {
 }
 
 /// Decode the `a` (int16[32]) array `field` of every `type_name` record.
-/// Bytes past end-of-file decode as zero.
 pub fn get_array_column(
     log: &LogFile,
     type_name: &str,
@@ -427,7 +416,7 @@ mod tests {
     fn decodes_int16_array_field() {
         // synthetic ISBD-like type 0xAB "ISB" format "Ha" labels "N,x":
         // one record with N=7 and x = [0,1,2,...,31] plus a second record
-        // whose array is cut off by end-of-file (zero-padded tail)
+        // whose array is cut off by end-of-file, which the scan drops
         let mut data = vec![0xA3, 0x95, 0x80];
         let mut fmt = vec![0u8; 86];
         fmt[0] = 0xAB;
@@ -456,12 +445,11 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
 
         let log = LogFile::open(&path).unwrap();
+        assert!(log.stats.truncated);
         let col = get_array_column(&log, "ISB", "x").unwrap();
-        assert_eq!(col.rows, 2);
-        assert_eq!(col.linenos, vec![1, 2]);
-        assert_eq!(&col.values[..32], (0..32i16).collect::<Vec<_>>().as_slice());
-        assert_eq!(&col.values[32..37], &[100, 101, 102, 103, 104]);
-        assert!(col.values[37..].iter().all(|&v| v == 0));
+        assert_eq!(col.rows, 1);
+        assert_eq!(col.linenos, vec![1]);
+        assert_eq!(col.values, (0..32i16).collect::<Vec<_>>());
 
         assert!(matches!(
             get_array_column(&log, "ISB", "N"),

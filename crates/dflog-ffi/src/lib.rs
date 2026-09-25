@@ -82,13 +82,13 @@ pub unsafe extern "C" fn dflog_scan_file(
     let result = catch_unwind(AssertUnwindSafe(|| dflog::scan_file(&path)));
 
     match result {
-        Ok(Ok(index)) => {
+        Ok(Ok(scan)) => {
             let mut boxed = Box::new(DflogIndex {
-                count: index.offsets.len() as u64,
+                count: scan.index.offsets.len() as u64,
                 offsets: ptr::null(),
                 types: ptr::null(),
-                offsets_vec: index.offsets,
-                types_vec: index.types,
+                offsets_vec: scan.index.offsets,
+                types_vec: scan.index.types,
             });
             boxed.offsets = boxed.offsets_vec.as_ptr();
             boxed.types = boxed.types_vec.as_ptr();

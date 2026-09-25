@@ -15,7 +15,7 @@ CORPUS = Path(__file__).resolve().parents[3] / "testdata"
 
 def test_open_and_types():
     log = dflog.LogFile(str(CORPUS / "copter.bin"))
-    assert len(log) == 31867, len(log)  # pinned when the corpus was recorded
+    assert len(log) == 31866, len(log)  # complete records; the log ends mid-record
     assert log.types["ATT"] > 0
     assert "GPS" in log.types
     repr(log)
@@ -127,7 +127,7 @@ def test_time_base():
 def test_from_bytes_and_empty():
     data = (CORPUS / "copter.bin").read_bytes()
     log = dflog.LogFile.from_bytes(data)
-    assert len(log) == 31867
+    assert len(log) == 31866
 
     empty = dflog.LogFile.from_bytes(b"")
     assert len(empty) == 0

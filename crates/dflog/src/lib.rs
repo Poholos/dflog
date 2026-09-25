@@ -1,19 +1,30 @@
 //! ArduPilot dataflash (`.bin`) log indexing.
 //!
-//! One pass over the bytes finds every record and learns the message
-//! formats as their FMT records go by. The scanning rules:
+//! A log is a sequence of records. Each starts with the two header bytes
+//! 0xA3 0x95 and a message type byte; the payload that follows has the fixed
+//! length that the type's `FMT` record declared (`Length` counts the three
+//! header bytes too). `FMT` (type 128) is the one message whose layout is
+//! fixed by the format itself, since the first `FMT` record arrives before
+//! any record could have described it.
 //!
-//! - Records are found by scanning for the 0xA3 0x95 header with a
-//!   three-state machine, so a corrupted stream resyncs at the next header,
-//!   including one found *inside* the payload of a message type whose FMT
-//!   has not been seen yet.
-//! - A record whose type has no known length is still indexed, but its
-//!   payload is not skipped.
-//! - An FMT record registers its target type's length even when nonsense; a
-//!   registered length of 1 or 2 makes later records of that type invalid,
-//!   and they are dropped while the scan resumes.
-//! - A record with type 0 at offset 0 is discarded.
-//! - An FMT payload truncated by end-of-file is zero-padded.
+//! One pass over the bytes indexes every record and collects the accepted
+//! formats:
+//!
+//! - A `FMT` record is accepted when its length is at least 3, every format
+//!   character is known and the length equals 3 plus the sizes of its fields.
+//!   Otherwise it is counted as rejected, an earlier definition of the same
+//!   type stands, and the record itself is still indexed as a `FMT` record.
+//!   A later accepted `FMT` for the same type or name replaces the earlier
+//!   one, and a type redefined under another name drops the old name unless
+//!   that name has since moved to a different type. A `FMT` describing type
+//!   128 with any other length or format is rejected too: the built-in
+//!   definition cannot be altered.
+//! - A header whose type has no accepted format cannot be measured, so it is
+//!   counted and the scan resumes one byte further on, as it does over any
+//!   bytes between records.
+//! - A record whose payload would run past the end of the data is not
+//!   indexed; the scan stops there and flags the log as truncated.
+//! - Inside an indexed record's payload nothing is a header.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -30,9 +41,27 @@ pub mod units;
 
 pub const HEAD_BYTE1: u8 = 0xA3;
 pub const HEAD_BYTE2: u8 = 0x95;
-const FMT_TYPE: u8 = 0x80;
-/// log_Format payload: type(1) + length(1) + name(4) + format(16) + labels(64)
-const FMT_PAYLOAD_LEN: usize = 86;
+/// message type of the `FMT` record
+pub const FMT_TYPE: u8 = 0x80;
+/// `FMT` payload: type(1) + length(1) + name(4) + format(16) + labels(64)
+pub const FMT_PAYLOAD_LEN: usize = 86;
+const HEADER_LEN: usize = 3;
+
+/// Size in bytes of one field of the given format character; None for a
+/// character the format does not define.
+pub fn field_size(code: u8) -> Option<usize> {
+    Some(match code {
+        b'b' | b'B' | b'M' => 1,
+        b'h' | b'H' | b'c' | b'C' | b'g' => 2,
+        b'i' | b'I' | b'e' | b'E' | b'L' | b'f' => 4,
+        b'q' | b'Q' | b'd' => 8,
+        b'n' => 4,
+        b'N' => 16,
+        b'Z' => 64,
+        b'a' => 64,
+        _ => return None,
+    })
+}
 
 /// Index of every record found in a dataflash log.
 #[derive(Debug, Default)]
@@ -41,98 +70,6 @@ pub struct LogIndex {
     pub offsets: Vec<u64>,
     /// Message type byte of each record, parallel to `offsets`.
     pub types: Vec<u8>,
-}
-
-/// One FMT definition as the scanner saw it (last definition wins per name).
-#[derive(Debug, Clone)]
-pub struct FmtDef {
-    pub id: u8,
-    /// full record length including the 3 header bytes
-    pub length: usize,
-    pub name: String,
-    pub format: String,
-    pub labels: Vec<String>,
-}
-
-fn ascii_trim_nul(bytes: &[u8]) -> String {
-    let text: String = bytes.iter().map(|&b| b as char).collect();
-    text.trim_matches('\0').to_string()
-}
-
-/// A scanned log kept open for typed column queries.
-#[derive(Debug)]
-pub struct LogFile {
-    map: Mmap,
-    pub index: LogIndex,
-    /// FMT definitions by message type id, last definition per id winning.
-    pub fmts: HashMap<u8, FmtDef>,
-    /// message name -> type id, last FMT per name winning
-    pub name_to_id: HashMap<String, u8>,
-}
-
-impl LogFile {
-    pub fn open(path: &Path) -> io::Result<LogFile> {
-        let file = File::open(path)?;
-        // mmap of an empty file fails; give it one anonymous zero byte
-        let map = if file.metadata()?.len() == 0 {
-            memmap2::MmapMut::map_anon(1)?.make_read_only()?
-        } else {
-            // SAFETY: read-only mapping, same caveats as scan_file
-            unsafe { Mmap::map(&file)? }
-        };
-        let len = file.metadata()?.len() as usize;
-        Self::build(map, len)
-    }
-
-    /// Open an in-memory log image (fuzzing, and stream-backed callers that
-    /// have no file to map).
-    pub fn open_bytes(data: &[u8]) -> io::Result<LogFile> {
-        let mut map = memmap2::MmapMut::map_anon(data.len().max(1))?;
-        map[..data.len()].copy_from_slice(data);
-        let len = data.len();
-        Self::build(map.make_read_only()?, len)
-    }
-
-    fn build(map: Mmap, len: usize) -> io::Result<LogFile> {
-        let index = scan(&map[..len]);
-
-        // re-read the FMT payloads the scan indexed (type 0x80 records)
-        let mut fmts = HashMap::new();
-        let mut name_to_id = HashMap::new();
-        let data = &map[..len];
-        for (i, &t) in index.types.iter().enumerate() {
-            if t != FMT_TYPE {
-                continue;
-            }
-            let start = index.offsets[i] as usize + 3;
-            let take = FMT_PAYLOAD_LEN.min(data.len().saturating_sub(start));
-            let mut payload = [0u8; FMT_PAYLOAD_LEN];
-            payload[..take].copy_from_slice(&data[start..start + take]);
-            let def = FmtDef {
-                id: payload[0],
-                length: payload[1] as usize,
-                name: ascii_trim_nul(&payload[2..6]),
-                format: ascii_trim_nul(&payload[6..22]),
-                labels: ascii_trim_nul(&payload[22..86])
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .collect(),
-            };
-            name_to_id.insert(def.name.clone(), def.id);
-            fmts.insert(def.id, def);
-        }
-
-        Ok(LogFile {
-            map,
-            index,
-            fmts,
-            name_to_id,
-        })
-    }
-
-    pub fn data(&self) -> &[u8] {
-        &self.map
-    }
 }
 
 impl LogIndex {
@@ -145,77 +82,168 @@ impl LogIndex {
     }
 }
 
-/// Scan a complete in-memory log image.
-pub fn scan(data: &[u8]) -> LogIndex {
-    // record length per message type, learned from FMT records in scan order
-    let mut lengths = [0usize; 256];
-    let mut index = LogIndex::default();
-    let len = data.len();
-    let mut pos = 0usize;
+/// One accepted `FMT` definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FmtDef {
+    pub id: u8,
+    /// full record length including the 3 header bytes
+    pub length: usize,
+    pub name: String,
+    pub format: String,
+    pub labels: Vec<String>,
+}
 
-    'outer: while pos < len {
-        // header state machine: 0 = want 0xA3, 1 = want 0x95, 2 = type byte
-        let mut step = 0u8;
-        loop {
-            if pos >= len {
-                break 'outer;
-            }
-            let b = data[pos];
-            pos += 1;
-            match step {
-                0 => {
-                    if b == HEAD_BYTE1 {
-                        step = 1;
-                    }
-                }
-                1 => {
-                    if b == HEAD_BYTE2 {
-                        step = 2;
-                    } else {
-                        step = 0;
-                    }
-                }
-                _ => {
-                    let start = (pos - 3) as u64;
-                    if b == FMT_TYPE {
-                        let take = FMT_PAYLOAD_LEN.min(len - pos);
-                        let mut payload = [0u8; FMT_PAYLOAD_LEN];
-                        payload[..take].copy_from_slice(&data[pos..pos + take]);
-                        pos += take;
-                        lengths[payload[0] as usize] = payload[1] as usize;
-                    } else {
-                        let size = lengths[b as usize];
-                        if size == 0 {
-                            // unknown type: indexed, payload not skipped
-                        } else if size < 3 {
-                            // no room for a header in the declared length: record dropped
-                            break;
-                        } else {
-                            pos = (pos + (size - 3)).min(len);
-                        }
-                    }
-
-                    if b == 0 && start == 0 {
-                        // type 0 at offset 0: discarded
-                        break;
-                    }
-
-                    index.offsets.push(start);
-                    index.types.push(b);
-                    break;
-                }
-            }
+impl FmtDef {
+    /// the built-in definition of the `FMT` message itself
+    pub fn fmt_message() -> FmtDef {
+        FmtDef {
+            id: FMT_TYPE,
+            length: HEADER_LEN + FMT_PAYLOAD_LEN,
+            name: "FMT".into(),
+            format: "BBnNZ".into(),
+            labels: ["Type", "Length", "Name", "Format", "Columns"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 
-    index
+    /// payload bytes that follow the header; zero for a length shorter than
+    /// the header, which only a hand-built definition can have
+    pub fn payload_len(&self) -> usize {
+        self.length.saturating_sub(HEADER_LEN)
+    }
+
+    /// Parse a `FMT` payload; None when the definition is not usable.
+    fn parse(payload: &[u8; FMT_PAYLOAD_LEN]) -> Option<FmtDef> {
+        let length = payload[1] as usize;
+        let format = ascii_trim_nul(&payload[6..22]);
+        let mut fields_len = 0usize;
+        for code in format.bytes() {
+            fields_len += field_size(code)?;
+        }
+        if length < HEADER_LEN || length - HEADER_LEN != fields_len {
+            return None;
+        }
+        Some(FmtDef {
+            id: payload[0],
+            length,
+            name: ascii_trim_nul(&payload[2..6]),
+            format,
+            labels: ascii_trim_nul(&payload[22..86])
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .collect(),
+        })
+    }
+}
+
+fn ascii_trim_nul(bytes: &[u8]) -> String {
+    let text: String = bytes.iter().map(|&b| b as char).collect();
+    text.trim_matches('\0').to_string()
+}
+
+/// What the scan saw besides the records it indexed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScanStats {
+    /// headers whose type had no accepted format at that point
+    pub unknown_type_records: u64,
+    /// `FMT` records whose definition was not usable
+    pub rejected_fmts: u64,
+    /// the last record's payload ran past the end of the data
+    pub truncated: bool,
+}
+
+/// Everything one pass over a log produces.
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub index: LogIndex,
+    /// accepted definitions by message type id, the last one per id winning
+    pub fmts: HashMap<u8, FmtDef>,
+    /// message name -> type id, the last accepted `FMT` per name winning; a
+    /// name is dropped when its type is redefined under another name
+    pub name_to_id: HashMap<String, u8>,
+    pub stats: ScanStats,
+}
+
+impl Scan {
+    fn accept(&mut self, def: FmtDef) {
+        // a type redefined under another name no longer answers to the old
+        // one, unless that name has since moved to a different type
+        if let Some(old) = self.fmts.get(&def.id) {
+            if old.name != def.name && self.name_to_id.get(&old.name) == Some(&def.id) {
+                self.name_to_id.remove(&old.name);
+            }
+        }
+        self.name_to_id.insert(def.name.clone(), def.id);
+        self.fmts.insert(def.id, def);
+    }
+}
+
+/// Scan a complete in-memory log image.
+pub fn scan(data: &[u8]) -> Scan {
+    let mut out = Scan::default();
+    out.accept(FmtDef::fmt_message());
+    // payload length per message type, for the types with an accepted format
+    let mut payload_lens: [Option<usize>; 256] = [None; 256];
+    payload_lens[FMT_TYPE as usize] = Some(FMT_PAYLOAD_LEN);
+
+    let len = data.len();
+    let mut pos = 0usize;
+    while pos + HEADER_LEN <= len {
+        if data[pos] != HEAD_BYTE1 || data[pos + 1] != HEAD_BYTE2 {
+            pos += 1;
+            continue;
+        }
+        let start = pos;
+        let msg_type = data[pos + 2];
+        pos += HEADER_LEN;
+
+        let Some(payload_len) = payload_lens[msg_type as usize] else {
+            // not a record we can measure, so the header bytes themselves may
+            // be data: resume one byte on, not after the type byte
+            out.stats.unknown_type_records += 1;
+            pos = start + 1;
+            continue;
+        };
+        if pos + payload_len > len {
+            out.stats.truncated = true;
+            break;
+        }
+        let payload = &data[pos..pos + payload_len];
+        pos += payload_len;
+
+        if msg_type == FMT_TYPE {
+            let payload: &[u8; FMT_PAYLOAD_LEN] = payload.try_into().expect("FMT payload length");
+            match FmtDef::parse(payload) {
+                // the layout of FMT itself is fixed by the format; the log's
+                // own description of it is fine as long as it agrees
+                Some(def) if def.id == FMT_TYPE => {
+                    let built_in = FmtDef::fmt_message();
+                    if def.length != built_in.length || def.format != built_in.format {
+                        out.stats.rejected_fmts += 1;
+                    }
+                }
+                Some(def) => {
+                    payload_lens[def.id as usize] = Some(def.payload_len());
+                    out.accept(def);
+                }
+                None => out.stats.rejected_fmts += 1,
+            }
+        }
+
+        out.index.offsets.push(start as u64);
+        out.index.types.push(msg_type);
+    }
+
+    out
 }
 
 /// Scan a log file via a memory map.
-pub fn scan_file(path: &Path) -> io::Result<LogIndex> {
+pub fn scan_file(path: &Path) -> io::Result<Scan> {
     let file = File::open(path)?;
     if file.metadata()?.len() == 0 {
-        return Ok(LogIndex::default());
+        return Ok(scan(&[]));
     }
     // SAFETY: the mapping is read-only and lives only for the duration of the
     // scan; concurrent truncation of the underlying file is undefined, as it
@@ -224,8 +252,106 @@ pub fn scan_file(path: &Path) -> io::Result<LogIndex> {
     Ok(scan(&map))
 }
 
+/// A scanned log kept open for record and column queries.
+#[derive(Debug)]
+pub struct LogFile {
+    map: Mmap,
+    pub index: LogIndex,
+    /// accepted definitions by message type id, the last one per id winning
+    pub fmts: HashMap<u8, FmtDef>,
+    /// message name -> type id, the last accepted `FMT` per name winning; a
+    /// name is dropped when its type is redefined under another name
+    pub name_to_id: HashMap<String, u8>,
+    pub stats: ScanStats,
+}
+
+impl LogFile {
+    pub fn open(path: &Path) -> io::Result<LogFile> {
+        let file = File::open(path)?;
+        // mmap of an empty file fails; give it one anonymous zero byte. The
+        // length is what was mapped: a file still being written may have
+        // grown since.
+        let (map, len) = if file.metadata()?.len() == 0 {
+            (memmap2::MmapMut::map_anon(1)?.make_read_only()?, 0)
+        } else {
+            // SAFETY: read-only mapping, same caveats as scan_file
+            let map = unsafe { Mmap::map(&file)? };
+            let len = map.len();
+            (map, len)
+        };
+        Ok(Self::build(map, len))
+    }
+
+    /// Open an in-memory log image (fuzzing, and stream-backed callers that
+    /// have no file to map).
+    pub fn open_bytes(data: &[u8]) -> io::Result<LogFile> {
+        let mut map = memmap2::MmapMut::map_anon(data.len().max(1))?;
+        map[..data.len()].copy_from_slice(data);
+        let len = data.len();
+        Ok(Self::build(map.make_read_only()?, len))
+    }
+
+    fn build(map: Mmap, len: usize) -> LogFile {
+        let scan = scan(&map[..len]);
+        LogFile {
+            map,
+            index: scan.index,
+            fmts: scan.fmts,
+            name_to_id: scan.name_to_id,
+            stats: scan.stats,
+        }
+    }
+
+    pub fn data(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testutil {
+    //! Builders for synthetic log bytes.
+    use super::*;
+
+    /// a `FMT` record declaring `id` with the given full length
+    pub fn fmt_record(id: u8, length: u8, name: &str, format: &str, labels: &str) -> Vec<u8> {
+        let mut payload = [0u8; FMT_PAYLOAD_LEN];
+        payload[0] = id;
+        payload[1] = length;
+        payload[2..2 + name.len()].copy_from_slice(name.as_bytes());
+        payload[6..6 + format.len()].copy_from_slice(format.as_bytes());
+        payload[22..22 + labels.len()].copy_from_slice(labels.as_bytes());
+        record(FMT_TYPE, &payload)
+    }
+
+    /// a `FMT` record whose length matches its format
+    pub fn fmt(id: u8, name: &str, format: &str, labels: &str) -> Vec<u8> {
+        let fields: usize = format
+            .bytes()
+            .map(|c| field_size(c).expect("known format char"))
+            .sum();
+        fmt_record(id, (HEADER_LEN + fields) as u8, name, format, labels)
+    }
+
+    /// one record of `id` with the given payload
+    pub fn record(id: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = vec![HEAD_BYTE1, HEAD_BYTE2, id];
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// the built-in `FMT` definition as the record ArduPilot writes first
+    pub fn fmt_of_fmt() -> Vec<u8> {
+        fmt(FMT_TYPE, "FMT", "BBnNZ", "Type,Length,Name,Format,Columns")
+    }
+
+    pub fn concat(parts: &[Vec<u8>]) -> Vec<u8> {
+        parts.concat()
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testutil::*;
     use super::*;
     use std::path::PathBuf;
 
@@ -235,41 +361,236 @@ mod tests {
             .join(name)
     }
 
-    /// Expected counts were pinned when the corpus was recorded.
+    #[test]
+    fn corpus_logs_scan_cleanly() {
+        for name in ["copter.bin", "plane.bin", "rover.bin", "copter-isbd.bin"] {
+            let scan = scan_file(&testdata(name)).expect(name);
+            assert_eq!(scan.index.offsets.len(), scan.index.types.len(), "{name}");
+            assert!(scan.index.len() > 10_000, "{name}: {}", scan.index.len());
+            assert_eq!(scan.stats.rejected_fmts, 0, "{name}");
+            assert_eq!(scan.stats.unknown_type_records, 0, "{name}");
+            // SITL stops writing mid-record, so every corpus log ends with a
+            // partial record that is not indexed
+            assert!(scan.stats.truncated, "{name}");
+            // every indexed record has an accepted format
+            assert!(
+                scan.index.types.iter().all(|t| scan.fmts.contains_key(t)),
+                "{name}"
+            );
+        }
+    }
+
+    /// Complete records per corpus log, confirmed by an independent pass in
+    /// Python over the same rules.
     #[test]
     fn corpus_record_counts_are_stable() {
         for (name, expected) in [
-            ("copter.bin", 31867u64),
-            ("plane.bin", 20885),
-            ("rover.bin", 26335),
+            ("copter.bin", 31866u64),
+            ("plane.bin", 20884),
+            ("rover.bin", 26334),
+            ("copter-isbd.bin", 41133),
         ] {
-            let index = scan_file(&testdata(name)).expect(name);
-            assert_eq!(index.len() as u64, expected, "{name}");
-            assert_eq!(index.offsets.len(), index.types.len(), "{name}");
+            let scan = scan_file(&testdata(name)).expect(name);
+            assert_eq!(scan.index.len() as u64, expected, "{name}");
         }
     }
 
     #[test]
-    fn empty_input_yields_empty_index() {
-        assert!(scan(&[]).is_empty());
-        assert!(scan(&[HEAD_BYTE1]).is_empty());
-        assert!(scan(&[HEAD_BYTE1, HEAD_BYTE2]).is_empty());
+    fn empty_and_header_only_input_yields_empty_index() {
+        for data in [&[][..], &[HEAD_BYTE1], &[HEAD_BYTE1, HEAD_BYTE2]] {
+            let scan = scan(data);
+            assert!(scan.index.is_empty());
+            assert_eq!(scan.stats, ScanStats::default());
+            assert_eq!(scan.fmts.len(), 1, "only the built-in FMT");
+        }
     }
 
     #[test]
-    fn type_zero_at_offset_zero_is_discarded() {
-        // A3 95 00 at the very start is dropped
-        let index = scan(&[HEAD_BYTE1, HEAD_BYTE2, 0x00, 0xFF]);
-        assert!(index.is_empty());
+    fn records_are_indexed_by_their_declared_length() {
+        let data = concat(&[
+            fmt_of_fmt(),
+            fmt(1, "AAA", "Bh", "A,B"),
+            record(1, &[7, 1, 0]),
+            record(1, &[8, 2, 0]),
+        ]);
+        let scan = scan(&data);
+        let fmt_len = (HEADER_LEN + FMT_PAYLOAD_LEN) as u64;
+        assert_eq!(scan.index.types, vec![FMT_TYPE, FMT_TYPE, 1, 1]);
+        assert_eq!(
+            scan.index.offsets,
+            vec![0, fmt_len, 2 * fmt_len, 2 * fmt_len + 6]
+        );
+        assert_eq!(scan.name_to_id["AAA"], 1);
+        assert_eq!(scan.fmts[&1].labels, vec!["A", "B"]);
+        assert_eq!(scan.stats, ScanStats::default());
     }
 
     #[test]
-    fn unknown_type_indexed_without_payload_skip() {
-        // two adjacent unknown-type records; the second header begins
-        // immediately after the first type byte
-        let data = [HEAD_BYTE1, HEAD_BYTE2, 0x42, HEAD_BYTE1, HEAD_BYTE2, 0x43];
-        let index = scan(&data);
-        assert_eq!(index.offsets, vec![0, 3]);
-        assert_eq!(index.types, vec![0x42, 0x43]);
+    fn header_bytes_inside_a_payload_are_data() {
+        let data = concat(&[
+            fmt(1, "AAA", "BBB", "A,B,C"),
+            record(1, &[HEAD_BYTE1, HEAD_BYTE2, 1]),
+            record(1, &[1, 2, 3]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.index.types, vec![FMT_TYPE, 1, 1]);
+        assert_eq!(scan.stats.unknown_type_records, 0);
+    }
+
+    #[test]
+    fn unknown_types_are_counted_and_skipped() {
+        // two headers of an undefined type, then a defined record
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            record(0x42, &[]),
+            record(0x43, &[]),
+            record(1, &[9]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.index.types, vec![FMT_TYPE, 1]);
+        assert_eq!(scan.stats.unknown_type_records, 2);
+    }
+
+    #[test]
+    fn a_record_starting_inside_an_unknown_header_is_found() {
+        // garbage 0xA3 0x95 right before a real record: the false header's
+        // "type" byte is the real header's first byte
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            vec![HEAD_BYTE1, HEAD_BYTE2],
+            record(1, &[9]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.index.types, vec![FMT_TYPE, 1]);
+        assert_eq!(scan.stats.unknown_type_records, 1);
+    }
+
+    #[test]
+    fn type_zero_is_an_ordinary_type() {
+        let data = concat(&[fmt(0, "ZER", "B", "A"), record(0, &[1])]);
+        let defined = scan(&data);
+        assert_eq!(defined.index.types, vec![FMT_TYPE, 0]);
+        // and a bare type-0 header with no definition is just unknown
+        let undefined = scan(&[HEAD_BYTE1, HEAD_BYTE2, 0x00, 0xFF]);
+        assert!(undefined.index.is_empty());
+        assert_eq!(undefined.stats.unknown_type_records, 1);
+    }
+
+    #[test]
+    fn a_truncated_last_record_is_dropped_and_flagged() {
+        let mut data = concat(&[fmt(1, "AAA", "I", "A"), record(1, &[1, 2, 3, 4])]);
+        data.truncate(data.len() - 1);
+        let cut_record = scan(&data);
+        assert_eq!(cut_record.index.types, vec![FMT_TYPE]);
+        assert!(cut_record.stats.truncated);
+
+        // a truncated FMT record likewise
+        let mut data = fmt(1, "AAA", "I", "A");
+        data.truncate(data.len() - 10);
+        let cut_fmt = scan(&data);
+        assert!(cut_fmt.index.is_empty());
+        assert!(cut_fmt.stats.truncated);
+        assert!(!cut_fmt.fmts.contains_key(&1));
+    }
+
+    #[test]
+    fn malformed_fmts_are_rejected_but_indexed() {
+        let cases = [
+            ("length below a header", fmt_record(1, 2, "AAA", "B", "A")),
+            ("length above its fields", fmt_record(1, 5, "AAA", "B", "A")),
+            ("length below its fields", fmt_record(1, 4, "AAA", "I", "A")),
+            ("unknown format char", fmt_record(1, 4, "AAA", "x", "A")),
+        ];
+        for (what, bad) in cases {
+            let data = concat(&[bad, record(1, &[1])]);
+            let scan = scan(&data);
+            assert_eq!(scan.index.types, vec![FMT_TYPE], "{what}");
+            assert_eq!(scan.stats.rejected_fmts, 1, "{what}");
+            assert_eq!(scan.stats.unknown_type_records, 1, "{what}");
+            assert!(!scan.fmts.contains_key(&1), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_rejected_fmt_keeps_the_earlier_definition() {
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            fmt_record(1, 2, "AAA", "B", "A"),
+            record(1, &[5]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.index.types, vec![FMT_TYPE, FMT_TYPE, 1]);
+        assert_eq!(scan.stats.rejected_fmts, 1);
+        assert_eq!(scan.fmts[&1].format, "B");
+    }
+
+    #[test]
+    fn the_last_accepted_fmt_wins_per_id_and_per_name() {
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            fmt(1, "BBB", "H", "B"),
+            fmt(2, "BBB", "I", "C"),
+            record(1, &[1, 2]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.fmts[&1].name, "BBB");
+        assert_eq!(scan.fmts[&1].format, "H");
+        assert_eq!(scan.name_to_id["BBB"], 2);
+        assert!(
+            !scan.name_to_id.contains_key("AAA"),
+            "a renamed type no longer answers to its old name"
+        );
+        assert_eq!(scan.index.types, vec![FMT_TYPE, FMT_TYPE, FMT_TYPE, 1]);
+    }
+
+    #[test]
+    fn a_rename_keeps_a_name_that_moved_to_another_type() {
+        let scan = scan(&concat(&[
+            fmt(1, "AAA", "B", "A"),
+            fmt(2, "AAA", "H", "A"),
+            fmt(1, "CCC", "I", "C"),
+        ]));
+        assert_eq!(scan.name_to_id["AAA"], 2);
+        assert_eq!(scan.name_to_id["CCC"], 1);
+        assert_eq!(scan.fmts[&2].format, "H");
+    }
+
+    #[test]
+    fn the_fmt_message_layout_cannot_be_redefined() {
+        let data = concat(&[
+            fmt_record(FMT_TYPE, 4, "FMT", "B", "A"),
+            fmt(1, "AAA", "B", "A"),
+            record(1, &[1]),
+        ]);
+        let redefining = scan(&data);
+        assert_eq!(redefining.fmts[&FMT_TYPE], FmtDef::fmt_message());
+        assert_eq!(redefining.index.types, vec![FMT_TYPE, FMT_TYPE, 1]);
+        assert_eq!(redefining.stats.rejected_fmts, 1);
+
+        // the log's own matching description of FMT is not a rejection
+        let agreeing = scan(&concat(&[fmt_of_fmt(), fmt(1, "AAA", "B", "A")]));
+        assert_eq!(agreeing.stats.rejected_fmts, 0);
+    }
+
+    #[test]
+    fn bytes_between_records_are_skipped() {
+        let data = concat(&[
+            fmt(1, "AAA", "B", "A"),
+            vec![0, 1, 2, HEAD_BYTE1, 3, HEAD_BYTE2],
+            record(1, &[1]),
+        ]);
+        let scan = scan(&data);
+        assert_eq!(scan.index.types, vec![FMT_TYPE, 1]);
+        assert_eq!(scan.stats, ScanStats::default());
+    }
+
+    #[test]
+    fn log_file_exposes_the_scan() {
+        let data = concat(&[fmt(1, "AAA", "B", "A"), record(1, &[1])]);
+        let log = LogFile::open_bytes(&data).unwrap();
+        assert_eq!(log.index.types, vec![FMT_TYPE, 1]);
+        assert_eq!(log.name_to_id["AAA"], 1);
+        assert_eq!(log.stats, ScanStats::default());
+        assert_eq!(log.data(), &*data);
     }
 }

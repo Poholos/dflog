@@ -2,11 +2,16 @@
 //! external consumers (Python bindings, exporters). Lives BESIDE `columns`
 //! and `render`, not inside them: string fields here are plain trimmed text
 //! (no Z escaping), M is the raw mode number, and scaled fields use the same
-//! format-char scaling as `columns` (c/C/e/E per cent, L degrees). Truncated
-//! payloads decode missing bytes as zero, like every other layer.
+//! format-char scaling as `columns` (c/C/e/E per cent, L degrees). Records are
+//! indexed complete, so zero-filled bytes only appear when a type was
+//! redefined with a longer layout.
 
 use crate::columns::half_to_f32;
 use crate::{FmtDef, LogFile};
+
+fn field_size(code: u8) -> usize {
+    crate::field_size(code).unwrap_or(0)
+}
 
 /// one decoded field value
 #[derive(Debug, Clone, PartialEq)]
@@ -35,20 +40,6 @@ impl Value {
             Value::Str(s) => Some(s),
             _ => None,
         }
-    }
-}
-
-fn field_size(code: u8) -> usize {
-    match code {
-        b'b' | b'B' | b'M' => 1,
-        b'h' | b'H' | b'c' | b'C' | b'g' => 2,
-        b'i' | b'I' | b'e' | b'E' | b'L' | b'f' => 4,
-        b'q' | b'Q' | b'd' => 8,
-        b'n' => 4,
-        b'N' => 16,
-        b'Z' => 64,
-        b'a' => 64,
-        _ => 0,
     }
 }
 
