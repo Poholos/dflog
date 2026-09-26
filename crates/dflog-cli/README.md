@@ -28,8 +28,10 @@ dflog parquet <log.bin> <out-dir> [TYPE1,TYPE2,...] [--split-instances]
 - `parquet` writes one Parquet file per message type, with the record index
   and a UTC timestamp column when the log has a GPS time base. With
   `--split-instances`, a type with an instance field gets one file per
-  instance value. It needs the `parquet` feature, which is off by default
-  because it pulls in the Arrow dependency tree:
+  instance value. The files are Snappy-compressed, as pyarrow and pandas
+  write them by default. It needs the `parquet` feature, the library's
+  exporter, which is off by default because it pulls in the Arrow
+  dependency tree:
 
 ```bash
 cargo install dflog-cli --features parquet

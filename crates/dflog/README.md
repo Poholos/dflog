@@ -51,6 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Time base**: UTC from the first GPS record with a 3D fix, each GPS
   type read through its own format.
 - **Text conversion** to the `.log` form ground stations write.
+- **Parquet export**, with the `parquet` feature: `dflog::parquet::export`
+  writes one Snappy-compressed file per message type, or per instance
+  value, each with the record index and, when the log has a time base, a
+  UTC timestamp column, and returns the files written with their row counts.
 - **Writing logs** for fixtures and tools, with `write::LogWriter`:
 
 ```rust
@@ -78,6 +82,8 @@ repository's CI checks that on every change.
   memory, and the crate builds for targets without files to map, such as
   `wasm32-unknown-unknown`. Logs already in memory work either way, through
   `Log::from_source` or `Log::from_bytes`.
+- `parquet`: the `parquet` module. Off by default, because it pulls in the
+  Arrow dependency tree; the module's documentation has an example.
 
 The minimum supported Rust version is 1.98.
 

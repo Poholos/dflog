@@ -21,9 +21,6 @@ use std::process::ExitCode;
 
 use dflog::{Log, ScanStats, Source, columns, render};
 
-#[cfg(feature = "parquet")]
-mod parquet_export;
-
 /// Restores the default SIGPIPE disposition so `dflog info x | head` dies
 /// quietly when the reader closes the pipe. Rust ignores SIGPIPE at startup,
 /// which turns the closed pipe into an EPIPE panic inside `println!`.
@@ -94,20 +91,29 @@ fn skipped(stats: &ScanStats) -> Vec<String> {
 fn parquet(args: &[String]) -> Result<(), String> {
     let split_instances = args.iter().any(|a| a == "--split-instances");
     let args: Vec<&String> = args.iter().filter(|a| *a != "--split-instances").collect();
-    match args.as_slice() {
-        [log, out_dir] => {
-            parquet_export::export(Path::new(log), Path::new(out_dir), None, split_instances)
+    let (log, out_dir, types) = match args.as_slice() {
+        [log, out_dir] => (log, out_dir, None),
+        [log, out_dir, types] => (log, out_dir, Some(types.split(',').collect::<Vec<_>>())),
+        _ => {
+            return Err(
+                "usage: dflog parquet <log.bin> <out-dir> [TYPE1,TYPE2,...] [--split-instances]"
+                    .into(),
+            );
         }
-        [log, out_dir, types] => parquet_export::export(
-            Path::new(log),
-            Path::new(out_dir),
-            Some(types),
-            split_instances,
-        ),
-        _ => Err(
-            "usage: dflog parquet <log.bin> <out-dir> [TYPE1,TYPE2,...] [--split-instances]".into(),
-        ),
+    };
+    let log = open(Path::new(log))?;
+    let out_dir = Path::new(out_dir);
+    let summary = dflog::parquet::export(&log, out_dir, types.as_deref(), split_instances)
+        .map_err(|e| e.to_string())?;
+    for file in &summary.files {
+        eprintln!(
+            "{}: {} rows",
+            file.path.file_name().unwrap_or_default().display(),
+            file.rows
+        );
     }
+    eprintln!("{} files in {}", summary.files.len(), out_dir.display());
+    Ok(())
 }
 
 #[cfg(not(feature = "parquet"))]

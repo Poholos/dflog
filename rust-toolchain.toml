@@ -1,7 +1,8 @@
-# Every machine builds with this exact compiler so artifacts differ by
-# target, not toolchain. Bump deliberately, not as a side effect.
+# Every machine builds with this minor version, taking its patch releases
+# as rustup finds them, so artifacts differ by target, not toolchain. Bump
+# the minor version deliberately, not as a side effect.
 [toolchain]
-channel = "1.98.0"
+channel = "1.98"
 components = ["rustfmt", "clippy"]
 # the core must keep building for the web; CI checks it
 targets = ["wasm32-unknown-unknown"]

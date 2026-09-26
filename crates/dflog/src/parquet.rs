@@ -1,14 +1,34 @@
-//! `dflog parquet` - one parquet file per message type, columns typed from
-//! the format chars via the general access layer (format-char scaling on
-//! c/C/e/E/L, plain trimmed strings, raw mode numbers; `a` fields as
-//! fixed-size-list<int16, 32>). Every file carries `lineno` (the global
-//! record index) and, when the log has a GPS time base and the type has a
-//! `TimeUS` field, `time_utc` as a microsecond UTC timestamp.
+//! Parquet export, behind the `parquet` feature: one file per message type,
+//! or per instance value, with columns typed from the format characters
+//! through the access layer (the format's scaling on `c`, `C`, `e`, `E` and
+//! `L` fields, plain trimmed strings, mode numbers for `M`, and `a` fields
+//! as `fixed_size_list<int16, 32>`). Every file carries `lineno`, the
+//! record's index in the log, and, when the log has a GPS time base and the
+//! type a `TimeUS` field, `time_utc` as a microsecond UTC timestamp. Files
+//! are Snappy-compressed, as pyarrow and pandas write them by default.
+//!
+//! ```no_run
+//! use std::path::Path;
+//!
+//! use dflog::Log;
+//! use dflog::parquet::export;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let log = Log::open(Path::new("flight.bin"))?;
+//!     let summary = export(&log, Path::new("out"), Some(&["ATT", "IMU"]), true)?;
+//!     for file in &summary.files {
+//!         println!("{}: {} rows", file.path.display(), file.rows);
+//!     }
+//!     Ok(())
+//! }
+//! ```
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::fmt;
 use std::fs::File;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::builder::{
@@ -18,12 +38,66 @@ use arrow_array::builder::{
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use parquet::arrow::ArrowWriter;
+use parquet::basic::Compression;
+use parquet::errors::ParquetError;
+use parquet::file::properties::WriterProperties;
 
-use dflog::Log;
-use dflog::access::Value;
+use crate::Log;
+use crate::access::Value;
+use crate::time::TimeBase;
 
 const BATCH_ROWS: usize = 65_536;
 const SHORTS_LEN: i32 = 32;
+
+/// The files an export wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportSummary {
+    /// One entry per file, sorted by path.
+    pub files: Vec<ExportedFile>,
+}
+
+/// One file of an export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedFile {
+    /// `ATT.parquet`, or `IMU_0.parquet` when split by instance, inside
+    /// the export's directory.
+    pub path: PathBuf,
+    /// The records the file holds.
+    pub rows: u64,
+}
+
+/// Why an export stopped. Every file the export had opened stays on disk,
+/// unfinished: without its footer no reader opens it. A caller that wants
+/// a clean directory removes it.
+#[derive(Debug)]
+pub enum ExportError {
+    /// a name in the requested types that the log's formats do not define
+    UnknownType(String),
+    /// creating the directory or a file in it, or writing to the file
+    Io { path: PathBuf, source: io::Error },
+    /// the parquet writer refused a batch or could not finish the file
+    Parquet { path: PathBuf, source: ParquetError },
+}
+
+impl fmt::Display for ExportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ExportError::UnknownType(name) => write!(f, "unknown message type: {name}"),
+            ExportError::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            ExportError::Parquet { path, source } => write!(f, "{}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for ExportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ExportError::UnknownType(_) => None,
+            ExportError::Io { source, .. } => Some(source),
+            ExportError::Parquet { source, .. } => Some(source),
+        }
+    }
+}
 
 enum ColBuilder {
     I64(Int64Builder),
@@ -102,6 +176,7 @@ impl ColBuilder {
 }
 
 struct TypeWriter {
+    path: PathBuf,
     writer: ArrowWriter<File>,
     schema: Arc<Schema>,
     lineno: UInt64Builder,
@@ -122,11 +197,10 @@ impl TypeWriter {
     /// the schema. Duplicate and reserved names keep the first occurrence
     /// (matching the access layer's first-label-match semantics).
     fn create(
-        out_dir: &Path,
-        file_stem: &str,
+        path: PathBuf,
         values: &[(&str, Value)],
         has_time_base: bool,
-    ) -> Result<TypeWriter, String> {
+    ) -> Result<TypeWriter, ExportError> {
         let mut fields = Vec::new();
         let mut kept = Vec::new();
         let mut time_us_position = None;
@@ -160,12 +234,22 @@ impl TypeWriter {
         }
         let schema = Arc::new(Schema::new(schema_fields));
 
-        let out_path = out_dir.join(format!("{file_stem}.parquet"));
-        let file = File::create(&out_path).map_err(|e| format!("{}: {e}", out_path.display()))?;
-        let writer =
-            ArrowWriter::try_new(file, Arc::clone(&schema), None).map_err(|e| e.to_string())?;
+        let file = File::create(&path).map_err(|source| ExportError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let properties = WriterProperties::builder()
+            .set_compression(Compression::SNAPPY)
+            .build();
+        let writer = ArrowWriter::try_new(file, Arc::clone(&schema), Some(properties)).map_err(
+            |source| ExportError::Parquet {
+                path: path.clone(),
+                source,
+            },
+        )?;
 
         Ok(TypeWriter {
+            path,
             writer,
             schema,
             lineno: UInt64Builder::new(),
@@ -178,12 +262,19 @@ impl TypeWriter {
         })
     }
 
+    fn parquet_error(&self, source: ParquetError) -> ExportError {
+        ExportError::Parquet {
+            path: self.path.clone(),
+            source,
+        }
+    }
+
     fn append(
         &mut self,
         lineno: u64,
         values: &[(&str, Value)],
-        time_base: Option<&dflog::time::TimeBase>,
-    ) -> Result<(), String> {
+        time_base: Option<&TimeBase>,
+    ) -> Result<(), ExportError> {
         self.lineno.append_value(lineno);
 
         if let Some(time_utc) = &mut self.time_utc {
@@ -221,7 +312,7 @@ impl TypeWriter {
         Ok(())
     }
 
-    fn flush_batch(&mut self) -> Result<(), String> {
+    fn flush_batch(&mut self) -> Result<(), ExportError> {
         if self.rows_in_batch == 0 {
             return Ok(());
         }
@@ -232,43 +323,66 @@ impl TypeWriter {
         for (_, builder) in &mut self.fields {
             arrays.push(builder.finish());
         }
-        let batch =
-            RecordBatch::try_new(Arc::clone(&self.schema), arrays).map_err(|e| e.to_string())?;
-        self.writer.write(&batch).map_err(|e| e.to_string())?;
+        let batch = RecordBatch::try_new(Arc::clone(&self.schema), arrays)
+            .map_err(|e| self.parquet_error(e.into()))?;
+        self.writer
+            .write(&batch)
+            .map_err(|e| self.parquet_error(e))?;
         self.rows_in_batch = 0;
         Ok(())
     }
 
-    fn finish(mut self) -> Result<u64, String> {
+    fn finish(mut self) -> Result<ExportedFile, ExportError> {
         self.flush_batch()?;
-        self.writer.close().map_err(|e| e.to_string())?;
-        Ok(self.rows_total)
+        let TypeWriter {
+            path,
+            writer,
+            rows_total,
+            ..
+        } = self;
+        writer.close().map_err(|source| ExportError::Parquet {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(ExportedFile {
+            path,
+            rows: rows_total,
+        })
     }
 }
 
-/// Export one parquet file per message type into `out_dir`; `types` limits
-/// the export (comma-separated names, error on unknown), None means every
-/// type that appears in the log. With `split_instances`, a type with an
-/// instance field ('#' unit id) writes one file per instance value
-/// (`IMU_0.parquet`, `IMU_1.parquet`) instead of one interleaved table.
+/// Export one parquet file per message type into `out_dir`, created if
+/// missing. `types` names the types to export; `None` exports every type
+/// that appears in the log. With `split_instances`, a type with an instance
+/// field (a `#` unit id) writes one file per instance value,
+/// `IMU_0.parquet` and `IMU_1.parquet`, instead of one interleaved table; a
+/// record whose instance field did not decode lands in the unsuffixed
+/// file. The summary lists the files written, sorted by path.
+///
+/// # Errors
+///
+/// A name in `types` that the log does not define, an I/O failure on the
+/// directory or a file, or a failure inside the parquet writer. The types
+/// are written side by side and each file is finished only at the end, so
+/// a failure leaves every file opened so far on disk without its footer,
+/// which no reader opens; a caller that wants a clean directory removes it.
 pub fn export(
-    path: &Path,
+    log: &Log,
     out_dir: &Path,
-    types: Option<&str>,
+    types: Option<&[&str]>,
     split_instances: bool,
-) -> Result<(), String> {
-    let log = Log::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+) -> Result<ExportSummary, ExportError> {
     let time_base = log.time_base();
     let units = log.units();
 
     let selected: Option<Vec<u8>> = match types {
-        Some(csv) => {
-            let mut ids = Vec::new();
-            for name in csv.split(',') {
+        Some(names) => {
+            let mut ids = Vec::with_capacity(names.len());
+            for &name in names {
                 let &id = log
                     .name_to_id
                     .get(name)
-                    .ok_or_else(|| format!("unknown message type: {name}"))?;
+                    .ok_or_else(|| ExportError::UnknownType(name.to_string()))?;
                 ids.push(id);
             }
             Some(ids)
@@ -276,7 +390,10 @@ pub fn export(
         None => None,
     };
 
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).map_err(|source| ExportError::Io {
+        path: out_dir.to_path_buf(),
+        source,
+    })?;
 
     // per type: label of its instance field, resolved once ('#' unit id);
     // matched against `values()` output by name because that output skips
@@ -304,8 +421,6 @@ pub fn export(
                     .instance_field_index(id)
                     .and_then(|index| record.fmt.labels.get(index).cloned())
             });
-            // a record whose instance field failed to decode (truncated
-            // payload) lands in the unsuffixed file
             label.as_ref().and_then(|label| {
                 values
                     .iter()
@@ -320,13 +435,12 @@ pub fn export(
         let writer = match writers.entry((id, instance)) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => {
-                let file_stem = match instance {
-                    Some(instance) => format!("{}_{instance}", record.type_name()),
-                    None => record.type_name().to_string(),
+                let file_name = match instance {
+                    Some(instance) => format!("{}_{instance}.parquet", record.type_name()),
+                    None => format!("{}.parquet", record.type_name()),
                 };
                 e.insert(TypeWriter::create(
-                    out_dir,
-                    &file_stem,
+                    out_dir.join(file_name),
                     &values,
                     time_base.is_some(),
                 )?)
@@ -335,19 +449,10 @@ pub fn export(
         writer.append(record.lineno, &values, time_base.as_ref())?;
     }
 
-    let mut names: Vec<(String, u64)> = Vec::new();
-    for ((id, instance), writer) in writers {
-        let name = match instance {
-            Some(instance) => format!("{}_{instance}", log.fmts[&id].name),
-            None => log.fmts[&id].name.clone(),
-        };
-        let rows = writer.finish()?;
-        names.push((name, rows));
+    let mut files = Vec::with_capacity(writers.len());
+    for writer in writers.into_values() {
+        files.push(writer.finish()?);
     }
-    names.sort();
-    for (name, rows) in &names {
-        eprintln!("{name}.parquet: {rows} rows");
-    }
-    eprintln!("{} files in {}", names.len(), out_dir.display());
-    Ok(())
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(ExportSummary { files })
 }

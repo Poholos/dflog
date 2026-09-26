@@ -1,18 +1,18 @@
 //! Round-trip verification of the parquet exporter against the access and
-//! columns layers (runs only with `--features parquet`).
+//! columns layers (runs only with `--features parquet`). The files are read
+//! back through the exporter's own arrow and parquet crates, the library's
+//! optional dependencies, which integration tests share.
 #![cfg(feature = "parquet")]
 
-#[path = "../src/parquet_export.rs"]
-mod parquet_export;
-
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use arrow_array::{
     Array, FixedSizeListArray, Float64Array, Int16Array, StringArray, TimestampMicrosecondArray,
     UInt64Array,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+use parquet::basic::Compression;
 
 use dflog::{Log, columns};
 
@@ -28,6 +28,14 @@ fn export_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// Export `types` of the corpus log `name` into `dir`, and hand back the
+/// open log for the expectations.
+fn export(name: &str, dir: &Path, types: &[&str], split_instances: bool) -> Log {
+    let log = Log::open(&testdata(name)).unwrap();
+    dflog::parquet::export(&log, dir, Some(types), split_instances).expect(name);
+    log
+}
+
 fn read_all(path: &PathBuf) -> Vec<arrow_array::RecordBatch> {
     let file = File::open(path).expect("parquet file");
     ParquetRecordBatchReaderBuilder::try_new(file)
@@ -41,9 +49,7 @@ fn read_all(path: &PathBuf) -> Vec<arrow_array::RecordBatch> {
 #[test]
 fn att_columns_round_trip_bitwise() {
     let dir = export_dir("att");
-    parquet_export::export(&testdata("copter.bin"), &dir, Some("ATT"), false).expect("export");
-
-    let log = Log::open(&testdata("copter.bin")).unwrap();
+    let log = export("copter.bin", &dir, &["ATT"], false);
     let expected = columns::get_columns(&log, "ATT", &["TimeUS", "Roll", "Pitch"]).unwrap();
     let rows = expected.rows as usize;
 
@@ -85,9 +91,7 @@ fn att_columns_round_trip_bitwise() {
 #[test]
 fn time_utc_matches_time_base() {
     let dir = export_dir("time");
-    parquet_export::export(&testdata("copter.bin"), &dir, Some("ATT"), false).expect("export");
-
-    let log = Log::open(&testdata("copter.bin")).unwrap();
+    let log = export("copter.bin", &dir, &["ATT"], false);
     let base = log.time_base().expect("corpus log has a time base");
 
     let batches = read_all(&dir.join("ATT.parquet"));
@@ -117,10 +121,7 @@ fn time_utc_matches_time_base() {
 #[test]
 fn strings_and_arrays_round_trip() {
     let dir = export_dir("mixed");
-    parquet_export::export(&testdata("copter-isbd.bin"), &dir, Some("MSG,ISBD"), false)
-        .expect("export");
-
-    let log = Log::open(&testdata("copter-isbd.bin")).unwrap();
+    let log = export("copter-isbd.bin", &dir, &["MSG", "ISBD"], false);
 
     // MSG.Message survives as utf8
     let expected_first = log
@@ -177,9 +178,7 @@ fn strings_and_arrays_round_trip() {
 #[test]
 fn split_instances_partitions_imu() {
     let dir = export_dir("split");
-    parquet_export::export(&testdata("copter.bin"), &dir, Some("IMU"), true).expect("export");
-
-    let log = Log::open(&testdata("copter.bin")).unwrap();
+    let log = export("copter.bin", &dir, &["IMU"], true);
     let all = columns::get_columns(&log, "IMU", &["GyrX"]).unwrap();
 
     assert!(
@@ -234,9 +233,9 @@ fn split_instances_partitions_imu() {
 fn full_export_row_counts_match_index() {
     for name in ["copter.bin", "plane.bin", "rover.bin", "copter-isbd.bin"] {
         let dir = export_dir(name);
-        parquet_export::export(&testdata(name), &dir, None, false).expect(name);
-
         let log = Log::open(&testdata(name)).unwrap();
+        let summary = dflog::parquet::export(&log, &dir, None, false).expect(name);
+
         let mut expected = 0u64;
         for record in log.records() {
             if log.name_to_id.get(&record.fmt.name) == Some(&record.fmt.id) {
@@ -244,16 +243,61 @@ fn full_export_row_counts_match_index() {
             }
         }
 
+        // the summary names every file in the directory, with its rows
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        let listed: Vec<&Path> = summary.files.iter().map(|f| f.path.as_path()).collect();
+        assert_eq!(listed, paths, "{name}");
+
         let mut exported = 0u64;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            exported += read_all(&path)
+        for file in &summary.files {
+            let rows = read_all(&file.path)
                 .iter()
                 .map(|b| b.num_rows() as u64)
                 .sum::<u64>();
+            assert_eq!(rows, file.rows, "{}", file.path.display());
+            exported += rows;
         }
         assert_eq!(exported, expected, "{name}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// the files are Snappy-compressed, as pyarrow and pandas write by default
+#[test]
+fn files_are_snappy_compressed() {
+    let dir = export_dir("snappy");
+    export("copter.bin", &dir, &["ATT"], false);
+
+    let file = File::open(dir.join("ATT.parquet")).unwrap();
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).unwrap();
+    let metadata = builder.metadata();
+    assert!(metadata.num_row_groups() > 0);
+    for group in metadata.row_groups() {
+        for column in group.columns() {
+            assert_eq!(
+                column.compression(),
+                Compression::SNAPPY,
+                "{}",
+                column.column_path()
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// a type the log does not define is refused before anything is written
+#[test]
+fn an_unknown_type_is_refused() {
+    let dir = export_dir("unknown");
+    let log = Log::open(&testdata("copter.bin")).unwrap();
+    let error = dflog::parquet::export(&log, &dir, Some(&["ATT", "NOPE"]), false)
+        .expect_err("unknown type");
+    assert_eq!(error.to_string(), "unknown message type: NOPE");
+    assert!(!dir.exists(), "nothing is written for a refused request");
 }

@@ -14,13 +14,14 @@ base.
 ## Crates
 
 - `crates/dflog` - the library: scan and index, record access, typed
-  columns, text rendering, units, time base, and a log writer for
-  fixtures and tools that produce logs.
+  columns, text rendering, units, time base, a log writer for fixtures
+  and tools that produce logs, and Parquet export behind the `parquet`
+  feature, which pulls the arrow dependency tree.
 - `crates/dflog-cli` - the `dflog` binary: `info` (records, types,
   formats), `dump` (numeric columns as CSV), `convert` (the log as text),
   and `parquet` (one file per message type with line number and UTC
   timestamp columns, or one per instance value with `--split-instances`;
-  opt-in via `--features parquet`, which pulls the arrow dependency tree).
+  built with `--features parquet`).
 - `crates/dflog-ffi` - `cdylib` with a C ABI for non-Rust hosts. Panics
   never cross the boundary; errors are codes plus a per-thread
   `dflog_last_error` message.
@@ -32,7 +33,7 @@ base.
 ```bash
 cargo build --release
 cargo test              # includes the deterministic mutation-fuzz smoke test
-cargo test --features parquet -p dflog-cli
+cargo test --features parquet -p dflog -p dflog-cli
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. CI runs `cargo fmt
