@@ -1,6 +1,6 @@
 """Functional tests for the dflog Python module against the SITL corpus.
 
-Run via rust/crates/dflog-py/run-tests.bat (builds the module, stages it as
+Run via crates/dflog-py/run-tests.bat (builds the module, stages it as
 dflog.pyd on sys.path, runs this file). Plain asserts - no pytest dependency.
 """
 import sys

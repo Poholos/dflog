@@ -7,9 +7,30 @@ name = "dflog"
 description = "Fast ArduPilot dataflash (.bin) log reader"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+# Copies of the repository's: a license file must lie inside the project.
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+authors = [{ name = "Ivan Petrouchtchak" }]
 requires-python = ">=3.9"
 dependencies = ["numpy>=1.21"]
+keywords = ["ardupilot", "dataflash", "log", "drone", "uav", "numpy"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+]
 dynamic = ["version"]
+
+[project.urls]
+Repository = "https://github.com/Poholos/dflog"
+Documentation = "https://github.com/Poholos/dflog/blob/main/crates/dflog-py/README.md"
+Issues = "https://github.com/Poholos/dflog/issues"
 
 [tool.maturin]
 # version comes from Cargo.toml; abi3 wheel per platform

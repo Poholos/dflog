@@ -11,7 +11,7 @@ mislead):
               the columnar API
 
 Needs: numpy, pymavlink, and the dflog extension module on sys.path
-(rust/crates/dflog-py/run-tests.bat stages it as %TEMP%\\dflog-py-test\\dflog.pyd).
+(crates/dflog-py/run-tests.bat stages it as %TEMP%\\dflog-py-test\\dflog.pyd).
 """
 import statistics
 import sys

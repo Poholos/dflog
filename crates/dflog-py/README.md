@@ -1,8 +1,20 @@
-# dflog (Python bindings)
+# dflog
 
-Fast reader for ArduPilot dataflash `.bin` logs, backed by the Rust
-`dflog` crate. Columnar-first — field data comes back as numpy
-arrays — with a DFReader-style message iterator for migration.
+Fast reader for ArduPilot dataflash (`.bin`) logs, backed by the Rust
+[dflog](https://github.com/Poholos/dflog) crate. Field data comes back as
+numpy arrays, and a message iterator in the style of pymavlink's
+`DFReader` eases migration.
+
+```
+pip install dflog
+```
+
+Wheels cover Linux (x86-64 and 64-bit Arm, glibc 2.28 or later),
+Windows x86-64 and macOS on Apple silicon, for CPython 3.9 and later.
+numpy is the only dependency. Elsewhere pip builds from the source
+distribution, which needs Rust 1.100 or later.
+
+## Example
 
 ```python
 import dflog
@@ -28,16 +40,56 @@ base.wall_clock_unix_ms(m.time_us / 1000)
 `dflog.Log(path)` reads the whole file into memory: the object holds the
 log's size, and the file can change or go away afterwards without harm.
 
-Values decode exactly as the core access layer does: format-char scaling on
-`c/C/e/E/L` fields, plain trimmed strings, raw mode numbers. Units and
-multipliers from the log's own UNIT/MULT/FMTU records are exposed as
-metadata (`format()`), never applied — multiplier factors are exactly what
-the autopilot logged (it writes them through a float cast, so expect
-`np.float32(1e-7)`, not `1e-7`).
+Values decode exactly as the Rust library decodes them: format-char
+scaling on `c/C/e/E/L` fields, plain trimmed strings, raw mode numbers.
+Units and multipliers from the log's own UNIT/MULT/FMTU records are
+exposed as metadata (`format()`), never applied — multiplier factors are
+exactly what the autopilot logged (it writes them through a float cast,
+so expect `np.float32(1e-7)`, not `1e-7`).
+
+## Speed
+
+Against pymavlink's `DFReader` on the same 248 MiB log, dflog opens it
+about 4 times faster, iterates every message about 5 times faster, and
+turns it into ATT columns about 16 times faster: under a seventh of a
+second instead of over two.
+
+Reference results (2026-12-20, dflog 0.3.0, Windows 11, Python 3.14.7,
+numpy 2.5.5, pymavlink 2.4.50, warm file cache, median of 3). Over three
+such runs on the 248 MiB log the ratios ranged from 3.7x to 3.9x for
+open, 4.8x to 5.8x for iterate and 15.5x to 16.8x for columns. The table
+is the last run:
+
+```
+248 MiB / 6.37M records          pymavlink      dflog
+open                                0.45s      0.12s     3.7x
+iterate (all messages)             19.78s      4.13s     4.8x
+columns (ATT, 39200 rows)           2.28s      0.14s    16.8x
+
+62 MiB / 1.59M records
+open                                0.12s      0.03s     3.8x
+iterate (all messages)              4.94s      1.03s     4.8x
+columns (ATT, 9800 rows)            0.57s      0.03s    17.1x
+```
+
+In the repository, `crates/dflog-py/benchmark/bench_vs_pymavlink.py
+<log.bin> [runs]` times both libraries on the same log (median of several
+runs; single samples mislead): `open` (construct the reader), `iterate`
+(decode every message), and `columns` (log file to ATT TimeUS/Roll/Pitch
+numpy arrays, end to end - the idiomatic recv_match loop for pymavlink,
+the columnar API for dflog). Column values are asserted bit-identical
+between the two.
+
+Benchmark logs are the SITL corpus log concatenated to size. Cut each
+copy at a record boundary first - copter.bin ends in a truncated record,
+and a partial record at a seam desyncs DFReader for ~73 bytes per seam
+(dflog resyncs silently; the byte-wise "bad header" walk also skews
+DFReader's numbers).
 
 ## Building and testing
 
-Local test run (no pip install needed; needs Python 3.9+ with numpy):
+From `crates/dflog-py` in a checkout of the repository. A local test run
+needs Python 3.9+ with numpy, and no pip install:
 
 ```
 run-tests.bat        # Windows
@@ -51,46 +103,12 @@ on `sys.path`, and runs `tests/test_dflog.py` against the SITL corpus in
 `DFReader` and requires every message, field value, column and timestamp
 to agree; CI installs pymavlink and runs both.
 
-Wheels are built with [maturin](https://github.com/PyO3/maturin) from this
-directory (`pip install "maturin>=1.15,<2"`, then `maturin build
---release`); the abi3-py39 target produces one wheel per platform covering
-CPython 3.9+, e.g. `target/wheels/dflog-<version>-cp39-abi3-win_amd64.whl`
-(~180 KB, numpy declared as its only dependency). Verify a wheel by
-installing it into a fresh venv and running `tests/test_dflog.py` with
-that interpreter. The crate is not in the workspace's `default-members`,
-so plain `cargo build`/`cargo test` at the workspace root never require a
-Python toolchain.
+Wheels are built with [maturin](https://github.com/PyO3/maturin)
+(`pip install "maturin>=1.15,<2"`, then `maturin build --release`). The
+crate is not in the workspace's `default-members`, so plain
+`cargo build`/`cargo test` at the workspace root never require a Python
+toolchain.
 
-## Benchmark vs pymavlink DFReader
+## License
 
-`benchmark/bench_vs_pymavlink.py <log.bin> [runs]` times both libraries on
-the same log (median of several runs; single samples mislead): `open`
-(construct the reader), `iterate` (decode every message), and `columns`
-(log file to ATT TimeUS/Roll/Pitch numpy arrays, end to end - the
-idiomatic recv_match loop for pymavlink, the columnar API for dflog).
-Column values are asserted bit-identical between the two.
-
-Benchmark logs are the SITL corpus log concatenated to size. Cut each
-copy at a record boundary first - copter.bin ends in a truncated record,
-and a partial record at a seam desyncs DFReader for ~73 bytes per seam
-(dflog resyncs silently; the byte-wise "bad header" walk also skews
-DFReader's numbers).
-
-Reference results (2026-08-28, Python 3.14.3, numpy 2.5.2,
-pymavlink 2.4.49, warm file cache, median of 3):
-
-```
-248 MiB / 6.37M records          pymavlink      dflog
-open                                2.20s      0.12s    17.7x
-iterate (all messages)             20.60s      4.33s     4.8x
-columns (ATT, 39200 rows)           3.99s      0.13s    29.7x
-
-62 MiB / 1.59M records
-open                                0.54s      0.03s    17.5x
-iterate (all messages)              5.13s      1.01s     5.1x
-columns (ATT, 9800 rows)            0.98s      0.03s    32.8x
-```
-
-The message iterator is ~5x faster; the columnar path - the reason to
-use this library - turns a quarter-gigabyte log into numpy arrays in
-about a tenth of a second, ~30x faster than iterating with DFReader.
+MIT OR Apache-2.0, at your option.

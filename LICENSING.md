@@ -9,8 +9,9 @@ either of
 at your option. You may use, modify and redistribute it under the terms of
 either license.
 
-The crates published to crates.io carry their own copies of both license
-texts; keep them identical to the ones at the repository root.
+The crates published to crates.io and the Python package carry their own
+copies of both license texts; keep them identical to the ones at the
+repository root. CI checks that they are.
 
 ## Contributions
 

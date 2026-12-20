@@ -48,6 +48,11 @@ pymavlink installed it also compares every record, field value and
 timestamp of the SITL corpus against pymavlink's `DFReader`, an
 independent implementation of the format. CI runs that comparison too.
 
+A tag `v<version>` builds and tests the Python wheels and the source
+distribution and drafts a GitHub release with them
+(`.github/workflows/release.yml`); publishing the draft sends them to
+PyPI (`publish-pypi.yml`). The crates go to crates.io by hand.
+
 ## Fuzzing
 
 `fuzz/` holds cargo-fuzz targets (`scan`, `convert`, `columns`, `access`),

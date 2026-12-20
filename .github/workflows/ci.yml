@@ -1,10 +1,11 @@
-# Every push and pull request: format, lints, docs, tests, the default build
-# without the memory map (natively and for the web) and the dependency
-# policy on Linux, the test suite on Windows too, and a check on the
-# minimum Rust version (rust-version). The toolchain comes from
-# rust-toolchain.toml, except in that check. The Python extension does not
-# link as a test binary, so its functional tests and the pymavlink oracle
-# run through crates/dflog-py/run-tests.sh in a job of their own.
+# Every push and pull request: format, the license copies, lints, docs,
+# tests, the default build without the memory map (natively and for the
+# web) and the dependency policy on Linux, the test suite on Windows too,
+# and a check on the minimum Rust version (rust-version). The toolchain
+# comes from rust-toolchain.toml, except in that check. The Python
+# extension does not link as a test binary, so its functional tests and
+# the pymavlink oracle run through crates/dflog-py/run-tests.sh in a job
+# of their own.
 name: CI
 
 on:
@@ -32,6 +33,13 @@ jobs:
         run: |
           cargo fmt --all --check
           cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - name: License copies
+        if: runner.os == 'Linux'
+        run: |
+          for d in crates/dflog crates/dflog-cli crates/dflog-py; do
+            cmp LICENSE-MIT "$d/LICENSE-MIT"
+            cmp LICENSE-APACHE "$d/LICENSE-APACHE"
+          done
       - name: Clippy
         if: runner.os == 'Linux'
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings

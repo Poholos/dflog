@@ -1,0 +1,156 @@
+# Pushing a tag `v<version>` checks the tag against the workspace version,
+# builds the Python wheel for each platform and the source distribution,
+# installs and tests each, and opens a draft release holding them and
+# their SHA-256 sums. Publishing the draft is a manual step, which sends
+# the wheels and the source distribution to PyPI (publish-pypi.yml). The
+# crates go to crates.io by hand. The Rust toolchain comes from
+# rust-toolchain.toml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Tag and version
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the workspace version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          cargo_version="$(cargo pkgid -p dflog | sed 's/.*[#@]//')"
+          if [ "$version" != "$cargo_version" ]; then
+            echo "tag $GITHUB_REF_NAME but Cargo.toml says $cargo_version" >&2
+            exit 1
+          fi
+          # dflog-cli is published against this pin, not the path
+          if ! grep -q "^dflog = { version = \"$version\"," Cargo.toml; then
+            echo "the dflog pin in Cargo.toml is not $version" >&2
+            exit 1
+          fi
+
+  wheels:
+    name: Wheel (${{ matrix.target }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # manylinux_2_28: pip takes it on glibc 2.28 or later. The wheel
+          # is built in maturin's container, so the runner image does not
+          # reach it; 24.04 is the newest image setup-python still has
+          # Python 3.9 for, which the test below needs.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+            manylinux: "2_28"
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            manylinux: "2_28"
+          - target: aarch64-apple-darwin
+            os: macos-26
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      # The oldest Python the abi3 wheel takes, and the newest release.
+      - uses: actions/setup-python@v7
+        id: oldest
+        with:
+          python-version: "3.9"
+      - uses: actions/setup-python@v7
+        id: newest
+        with:
+          python-version: "3.15"
+      # the channel of rust-toolchain.toml, so the action installs that one
+      # rather than stable first
+      - name: Read the toolchain
+        id: toolchain
+        shell: bash
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.16.0"
+          rust-toolchain: ${{ steps.toolchain.outputs.channel }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: crates/dflog-py
+          args: --release --locked --out ../../dist
+      # Installed as a user would, numpy from PyPI, then the functional
+      # tests against the corpus on each Python.
+      - name: Test the wheel
+        shell: bash
+        run: |
+          for py in "${{ steps.oldest.outputs.python-path }}" "${{ steps.newest.outputs.python-path }}"; do
+            venv="$RUNNER_TEMP/venv-$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+            "$py" -m venv "$venv"
+            if [ "${{ runner.os }}" = Windows ]; then
+              vpy="$venv/Scripts/python"
+            else
+              vpy="$venv/bin/python"
+            fi
+            "$vpy" -m pip install --only-binary :all: dist/*.whl
+            "$vpy" crates/dflog-py/tests/test_dflog.py
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Source distribution
+    needs: check
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: "1.16.0"
+          command: sdist
+          working-directory: crates/dflog-py
+          args: --out ../../dist
+      # A wheel built from the source distribution alone: it holds every
+      # crate the extension needs, the dflog library included. pip builds
+      # it outside the checkout, where rust-toolchain.toml does not reach,
+      # so the toolchain is named here.
+      - name: Build and test from the source distribution
+        run: |
+          channel="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal
+          export RUSTUP_TOOLCHAIN="$channel"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install dist/*.tar.gz
+          "$RUNNER_TEMP/venv/bin/python" crates/dflog-py/tests/test_dflog.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [wheels, sdist]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/*
