@@ -25,6 +25,9 @@ base = log.time_base()                   # GPS wall-clock correlation, or None
 base.wall_clock_unix_ms(m.time_us / 1000)
 ```
 
+`dflog.Log(path)` reads the whole file into memory: the object holds the
+log's size, and the file can change or go away afterwards without harm.
+
 Values decode exactly as the core access layer does: format-char scaling on
 `c/C/e/E/L` fields, plain trimmed strings, raw mode numbers. Units and
 multipliers from the log's own UNIT/MULT/FMTU records are exposed as

@@ -7,6 +7,11 @@
 //! - `dflog_scan_file` allocates a `DflogIndex`; release it with
 //!   `dflog_index_free`. The `offsets`/`types` pointers stay valid until then.
 //! - Panics never cross the boundary: they convert to `DFLOG_ERR_PANIC`.
+//! - `dflog_open` reads the whole file into memory: the handle holds the
+//!   log's size until `dflog_close`, and the file can change or go away
+//!   meanwhile without harm. `dflog_scan_file` reads the file too, but
+//!   only for the length of the call: the index it returns holds the
+//!   offsets and types alone.
 
 #![expect(
     unsafe_code,

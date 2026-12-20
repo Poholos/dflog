@@ -37,7 +37,10 @@ dflog parquet <log.bin> <out-dir> [TYPE1,TYPE2,...] [--split-instances]
 cargo install dflog-cli --features parquet
 ```
 
-The minimum supported Rust version is 1.98.
+Every command reads the whole log into memory first, so a log needs that
+much free memory to open.
+
+The minimum supported Rust version is 1.100.
 
 ## License
 

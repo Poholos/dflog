@@ -3,8 +3,8 @@
 Fast reader for ArduPilot dataflash (`.bin`) logs: a Rust library, a
 command-line tool, a C ABI and a Python extension, from one workspace.
 
-The library indexes a log in a single pass over its bytes, a memory map by
-default (the `mmap` feature) or any buffer in memory, then serves
+The library indexes a log in a single pass over its bytes, read into
+memory or, behind the `mmap` feature, memory-mapped, then serves
 records lazily and fields as typed columns, so a plotting tool or a
 notebook gets `f64` arrays straight from the file instead of parsing text.
 Units, multipliers and instance fields come from the log's own `FMT`,
@@ -33,7 +33,8 @@ base.
 ```bash
 cargo build --release
 cargo test              # includes the deterministic mutation-fuzz smoke test
-cargo test --features parquet -p dflog -p dflog-cli
+# with the memory map and the parquet exporter, as CI runs it
+cargo test --workspace --exclude dflog-py --all-features
 ```
 
 The toolchain is pinned in `rust-toolchain.toml`. CI runs `cargo fmt

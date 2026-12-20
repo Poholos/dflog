@@ -13,7 +13,7 @@ exclude = ["fuzz"]
 # of them, and the FFI ABI number has to move with a version anyway.
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 authors = ["Ivan Petrouchtchak"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Poholos/dflog"
@@ -37,8 +37,9 @@ redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
-# `unsafe` is confined to the C ABI crate, the log memory map, and the
-# CLI's SIGPIPE reset, each opting out with `#[expect(unsafe_code)]`.
+# `unsafe` is confined to the C ABI crate, the log memory map (with its
+# tests and benchmark), and the CLI's SIGPIPE reset, each opting out with
+# `#[expect(unsafe_code)]`.
 unsafe_code = "deny"
 
 [workspace.lints.clippy]

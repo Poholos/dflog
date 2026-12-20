@@ -1,10 +1,10 @@
-# Every push and pull request: format, lints, docs, tests, the mmap-free build
-# (natively and for the web) and the dependency policy on Linux, the test
-# suite on Windows too, and a check on the minimum Rust version
-# (rust-version). The toolchain comes from rust-toolchain.toml, except in
-# that check. The Python extension does not link as a test binary, so its
-# functional tests and the pymavlink oracle run through
-# crates/dflog-py/run-tests.sh in a job of their own.
+# Every push and pull request: format, lints, docs, tests, the default build
+# without the memory map (natively and for the web) and the dependency
+# policy on Linux, the test suite on Windows too, and a check on the
+# minimum Rust version (rust-version). The toolchain comes from
+# rust-toolchain.toml, except in that check. The Python extension does not
+# link as a test binary, so its functional tests and the pymavlink oracle
+# run through crates/dflog-py/run-tests.sh in a job of their own.
 name: CI
 
 on:
@@ -42,15 +42,17 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Test
         run: cargo test --workspace --exclude dflog-py --all-features
-      - name: Test without mmap
+      # the step above enables every feature, the memory map included
+      - name: Test the default build
         if: runner.os == 'Linux'
-        run: cargo test -p dflog --no-default-features
+        run: cargo test --workspace --exclude dflog-py
       - name: Check the web build
         if: runner.os == 'Linux'
-        run: cargo check -p dflog --no-default-features --target wasm32-unknown-unknown
+        run: cargo check -p dflog --target wasm32-unknown-unknown
 
-  # rust-toolchain.toml builds everything else with a newer toolchain, so
-  # this job keeps the promised minimum (rust-version) true.
+  # Keeps the promised minimum (rust-version) true. While it equals the
+  # toolchain in rust-toolchain.toml this repeats the native job's check;
+  # it follows rust-version, so it matters again once the two differ.
   msrv:
     name: Minimum Rust version
     runs-on: ubuntu-latest

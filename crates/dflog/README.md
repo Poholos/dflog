@@ -78,14 +78,19 @@ repository's CI checks that on every change.
 
 ## Features
 
-- `mmap` (default): memory-map log files. Without it, a file is read into
-  memory, and the crate builds for targets without files to map, such as
-  `wasm32-unknown-unknown`. Logs already in memory work either way, through
-  `Log::from_source` or `Log::from_bytes`.
+- `mmap`: `Log::open_mapped` and `Source::map`, which memory-map a log
+  file instead of reading it into memory. They are `unsafe`: the caller
+  promises that the file stays unchanged and readable while the log is
+  open. No program truncates or rewrites it, and its drive stays attached:
+  a truncated file or a removed SD card ends the process at the next read,
+  and a rewrite changes the log's bytes under it. `Log::open` reads the
+  file and has no such condition. Without the feature the crate builds for
+  targets without files to map, such as `wasm32-unknown-unknown`, and logs
+  already in memory open through `Log::from_source` or `Log::from_bytes`.
 - `parquet`: the `parquet` module. Off by default, because it pulls in the
   Arrow dependency tree; the module's documentation has an example.
 
-The minimum supported Rust version is 1.98.
+The minimum supported Rust version is 1.100.
 
 ## Related
 

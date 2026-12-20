@@ -300,31 +300,56 @@ pub enum Source {
 }
 
 impl Source {
-    /// The contents of a log file: memory-mapped with the `mmap` feature,
-    /// read into memory without it.
+    /// The contents of a log file, read into memory. The source is a
+    /// private copy: whatever happens to the file afterwards, the log stays
+    /// readable.
     ///
     /// # Errors
     ///
-    /// Any error opening, reading or mapping the file.
+    /// Any error opening or reading the file.
     pub fn open(path: &Path) -> io::Result<Source> {
-        #[cfg(feature = "mmap")]
-        {
-            let file = std::fs::File::open(path)?;
-            // an empty file cannot be mapped, and has nothing to map
-            if file.metadata()?.len() == 0 {
-                return Ok(Source::Memory(Vec::new()));
-            }
-            // SAFETY: the mapping is read-only; the file changing underneath
-            // it is undefined, as it is for any reader of a file being
-            // written
-            #[expect(unsafe_code, reason = "memmap2 cannot map a file safely")]
-            let map = unsafe { Mmap::map(&file)? };
-            Ok(Source::Mapped(map))
+        Ok(Source::Memory(std::fs::read(path)?))
+    }
+
+    /// A read-only memory map of a log file, behind the `mmap` feature. The
+    /// file's pages are shared with the operating system's file cache
+    /// instead of copied, which saves memory on a large log;
+    /// [`Log::open_mapped`] has measurements.
+    ///
+    /// # Safety
+    ///
+    /// The file must stay unchanged and readable while the source lives:
+    /// no program truncates, shrinks or rewrites it, and the drive or
+    /// network share it is on stays attached. Breaking this is undefined
+    /// behavior:
+    ///
+    /// - A rewrite changes the bytes under a live `&[u8]`.
+    /// - A read past a truncated file's end raises `SIGBUS` on Linux and
+    ///   macOS, which ends the process. Windows refuses to truncate a
+    ///   mapped file.
+    /// - A read from a drive that went away, such as a removed SD card or
+    ///   a lost network share, fails inside the operating system and ends
+    ///   the process, on every platform.
+    ///
+    /// None of these is a panic, so nothing can catch it. [`Source::open`]
+    /// has no such condition.
+    ///
+    /// # Errors
+    ///
+    /// Any error opening or mapping the file.
+    #[cfg(feature = "mmap")]
+    #[expect(unsafe_code, reason = "memmap2 cannot map a file safely")]
+    pub unsafe fn map(path: &Path) -> io::Result<Source> {
+        let file = std::fs::File::open(path)?;
+        // an empty file cannot be mapped, and has nothing to map
+        if file.metadata()?.len() == 0 {
+            return Ok(Source::Memory(Vec::new()));
         }
-        #[cfg(not(feature = "mmap"))]
-        {
-            Ok(Source::Memory(std::fs::read(path)?))
-        }
+        // SAFETY: the caller promises the file stays unchanged and readable
+        // while the map lives, which covers what `Mmap::map` asks: no
+        // modification in or out of process
+        let map = unsafe { Mmap::map(&file)? };
+        Ok(Source::Mapped(map))
     }
 }
 
@@ -383,7 +408,7 @@ pub struct Log {
 }
 
 impl Log {
-    /// Open a log file; see [`Source::open`].
+    /// Open a log file, read into memory; see [`Source::open`].
     ///
     /// # Errors
     ///
@@ -391,6 +416,40 @@ impl Log {
     /// that are not a log produce an empty index, not an error.
     pub fn open(path: &Path) -> io::Result<Log> {
         Ok(Self::from_source(Source::open(path)?))
+    }
+
+    /// Open a log file through a memory map, behind the `mmap` feature; see
+    /// [`Source::map`].
+    ///
+    /// What it saves, measured 2026-12-20 with the `open_cost` example on
+    /// the SITL corpus log repeated to size, with a warm file cache (median
+    /// of three, open and scan together; Linux under WSL2, Windows 11 on
+    /// the same machine):
+    ///
+    /// | Log | Linux, read | Linux, map | Windows, read | Windows, map |
+    /// |---|---|---|---|---|
+    /// | 250 MiB | 0.13 s | 0.06 s | 0.21 s | 0.17 s |
+    /// | 1 GiB | 0.52 s | 0.22 s | 0.78 s | 0.64 s |
+    ///
+    /// Memory, on Linux: after a read, the process holds the file's size
+    /// in private memory on top of the index, 1.22 GiB in all for the
+    /// 1 GiB log. After a map it holds the index alone, 0.22 GiB, and the
+    /// file's pages stay shared with the file cache.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Source::map`]: the file must stay unchanged and readable
+    /// while the log lives. No program truncates, shrinks or rewrites it,
+    /// and its drive or network share stays attached.
+    ///
+    /// # Errors
+    ///
+    /// Any error from [`Source::map`].
+    #[cfg(feature = "mmap")]
+    #[expect(unsafe_code, reason = "a mapped log inherits the map's contract")]
+    pub unsafe fn open_mapped(path: &Path) -> io::Result<Log> {
+        // SAFETY: the caller makes the promise `Source::map` asks for
+        Ok(Self::from_source(unsafe { Source::map(path)? }))
     }
 
     /// Scan a copy of an in-memory log image; `from_source` avoids the copy.
@@ -722,6 +781,94 @@ mod tests {
     fn a_source_debugs_as_its_size() {
         let source = Source::Memory(vec![0; 1000]);
         assert_eq!(format!("{source:?}"), "Source::Memory(1000 bytes)");
+    }
+
+    /// A copy of a corpus log under a name of the test's own, removed when
+    /// dropped.
+    struct TempLog(PathBuf);
+
+    impl TempLog {
+        fn copy_of(name: &str, tag: &str) -> TempLog {
+            let path =
+                std::env::temp_dir().join(format!("dflog-{tag}-{}-{name}", std::process::id()));
+            std::fs::copy(testdata(name), &path).unwrap();
+            TempLog(path)
+        }
+
+        fn truncate(&self) -> io::Result<()> {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&self.0)?
+                .set_len(0)
+        }
+    }
+
+    impl Drop for TempLog {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_open_log_outlives_its_file_being_truncated() {
+        let original = std::fs::read(testdata("copter.bin")).unwrap();
+        let file = TempLog::copy_of("copter.bin", "truncated");
+        let log = Log::open(&file.0).unwrap();
+
+        file.truncate().unwrap();
+        assert_eq!(std::fs::metadata(&file.0).unwrap().len(), 0);
+
+        assert!(log.data() == original.as_slice(), "the log's bytes changed");
+        let expected = Log::from_bytes(&original);
+        assert_eq!(log.index.offsets, expected.index.offsets);
+        // compared as text: NaN fields are not equal to themselves
+        for (got, want) in log.records().zip(expected.records()) {
+            assert_eq!(
+                format!("{:?}", got.values()),
+                format!("{:?}", want.values()),
+                "record {}",
+                want.lineno
+            );
+        }
+        assert_eq!(log.records().count(), expected.records().count());
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    #[expect(unsafe_code, reason = "tests the mapped open")]
+    fn a_mapped_log_reads_as_an_open_one() {
+        let path = testdata("copter.bin");
+        // SAFETY: nothing writes the corpus while the tests run
+        let mapped = unsafe { Log::open_mapped(&path) }.unwrap();
+        let read = Log::open(&path).unwrap();
+        assert!(
+            matches!(mapped.source, Source::Mapped(_)),
+            "{:?}",
+            mapped.source
+        );
+        assert!(mapped.data() == read.data(), "the bytes differ");
+        assert_eq!(mapped.index.offsets, read.index.offsets);
+
+        let empty = TempLog::copy_of("copter.bin", "mapped-empty");
+        empty.truncate().unwrap();
+        // SAFETY: the file is this test's own
+        let mapped_empty = unsafe { Log::open_mapped(&empty.0) }.unwrap();
+        assert_eq!(mapped_empty.data(), b"");
+    }
+
+    /// Windows refuses to shrink a file while a view of it is mapped, which
+    /// the safety section of `Source::map` relies on.
+    #[cfg(all(windows, feature = "mmap"))]
+    #[test]
+    #[expect(unsafe_code, reason = "tests the mapped open")]
+    fn windows_will_not_truncate_a_mapped_log() {
+        let file = TempLog::copy_of("copter.bin", "mapped-truncate");
+        // SAFETY: the truncation below is refused, which is what is tested;
+        // if it were not, the bytes are not read again
+        let mapped = unsafe { Log::open_mapped(&file.0) }.unwrap();
+        assert!(file.truncate().is_err(), "the truncation went through");
+        let len = std::fs::metadata(&file.0).unwrap().len();
+        assert_eq!(mapped.data().len() as u64, len);
     }
 
     #[test]

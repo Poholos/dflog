@@ -24,16 +24,24 @@ arrow-schema = { version = "60.2.0", optional = true }
 parquet = { version = "60.2.0", optional = true, default-features = false, features = ["arrow", "snap"] }
 
 [features]
-default = ["mmap"]
-# Memory-map log files instead of reading them into memory. Off for targets
-# without files to map, such as the web.
+default = []
+# `Source::map` and `Log::open_mapped`: memory-mapped logs, for a caller who
+# can promise the file stays unchanged and readable while it is open. Not
+# for targets without files to map, such as the web.
 mmap = ["dep:memmap2"]
 # Parquet export, the `parquet` module. Off by default: it pulls in the
 # arrow dependency tree.
 parquet = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet"]
 
+# what a mapped open saves over a read one; the numbers in the docs of
+# `Log::open_mapped` come from it
+[[example]]
+name = "open_cost"
+required-features = ["mmap"]
+
 # docs.rs builds the default features only unless told otherwise, which
-# would leave the parquet module out of the published documentation
+# would leave the parquet module and the mapped open (`mmap`) out of the
+# published documentation
 [package.metadata.docs.rs]
 all-features = true
 
