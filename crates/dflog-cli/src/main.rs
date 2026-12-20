@@ -25,6 +25,7 @@ use dflog::{Log, ScanStats, Source, columns, render};
 /// quietly when the reader closes the pipe. Rust ignores SIGPIPE at startup,
 /// which turns the closed pipe into an EPIPE panic inside `println!`.
 #[cfg(unix)]
+#[expect(unsafe_code, reason = "libc::signal is an FFI call")]
 fn reset_sigpipe() {
     // SAFETY: replacing the disposition of SIGPIPE with the process default
     // before any other thread exists has no preconditions to uphold.

@@ -14,6 +14,7 @@ use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, FmtDef, HEAD_BYTE1, HEAD_BYTE2, field_siz
 
 /// Why a definition or a record could not be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteError {
     /// the definition does not fit the `FMT` layout or the format's rules
     BadDefinition(String),
@@ -21,14 +22,20 @@ pub enum WriteError {
     UnknownType(String),
     /// the record has a different number of values than the format has fields
     FieldCount {
+        /// the message name
         type_name: String,
+        /// fields the format defines
         expected: usize,
+        /// values the record gave
         given: usize,
     },
     /// the value does not fit the field's format character
     BadValue {
+        /// the message name
         type_name: String,
+        /// the field the value was for
         field: String,
+        /// the field's format character
         code: char,
     },
 }
@@ -203,10 +210,12 @@ impl LogWriter {
         self.defs.get(name)
     }
 
+    /// The log written so far.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// The log written, ending the writer.
     pub fn into_bytes(self) -> Vec<u8> {
         self.bytes
     }

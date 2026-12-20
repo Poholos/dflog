@@ -31,3 +31,9 @@ multiple-versions = "warn"
 
 [advisories]
 yanked = "deny"
+ignore = [
+    # chrono is unmaintained and has no fixed version. arrow-array needs
+    # it, and only the parquet feature pulls arrow in; dflog calls no
+    # chrono function itself. Drop the entry when arrow moves off chrono.
+    { id = "RUSTSEC-2026-0543", reason = "required by arrow-array, behind the parquet feature" },
+]

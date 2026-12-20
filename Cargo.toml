@@ -11,7 +11,7 @@ exclude = ["fuzz"]
 [workspace.package]
 # One version for every crate: a change to the core is a release of all
 # of them, and the FFI ABI number has to move with a version anyway.
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.98"
 authors = ["Ivan Petrouchtchak"]
@@ -21,7 +21,7 @@ repository = "https://github.com/Poholos/dflog"
 [workspace.dependencies]
 # The version lets dflog-cli publish; the path keeps the workspace building
 # against the local tree.
-dflog = { version = "0.2.0", path = "crates/dflog" }
+dflog = { version = "0.3.0", path = "crates/dflog" }
 
 # Every crate opts in with `[lints] workspace = true`. Deliberately absent:
 # `clippy::unwrap_used` (the no-panic guarantee is enforced by the fuzz net
@@ -30,11 +30,16 @@ dflog = { version = "0.2.0", path = "crates/dflog" }
 [workspace.lints.rust]
 ambiguous_negative_literals = "warn"
 missing_debug_implementations = "warn"
+# Every public item carries a doc comment.
+missing_docs = "warn"
 redundant_imports = "warn"
 redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
+# `unsafe` is confined to the C ABI crate, the log memory map, and the
+# CLI's SIGPIPE reset, each opting out with `#[expect(unsafe_code)]`.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 cargo = { level = "warn", priority = -1 }

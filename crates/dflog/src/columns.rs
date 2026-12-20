@@ -15,21 +15,31 @@
 
 use crate::Log;
 
+/// Why a column query failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ColumnError {
+    /// no message type of that name
     UnknownType(String),
+    /// the type has no field of that name
     UnknownField {
+        /// the field asked for
         field: String,
+        /// the type's fields, comma-separated
         available: String,
     },
     /// field exists but has no numeric decoding (n/N/Z strings, `a` arrays)
     NotNumeric {
+        /// the field asked for
         field: String,
+        /// its format character
         code: char,
     },
     /// field is not an `a` (`int16[32]`) array
     NotArray {
+        /// the field asked for
         field: String,
+        /// its format character
         code: char,
     },
     /// FMT format/labels column counts disagree; no stable field mapping
@@ -64,10 +74,15 @@ impl std::error::Error for ColumnError {}
 
 /// Column-major result: `values[col * rows + row]`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Columns {
+    /// Records matched.
     pub rows: u64,
+    /// Fields asked for.
     pub cols: u32,
+    /// Each row's record index in the log.
     pub linenos: Vec<u64>,
+    /// `rows * cols` values, one column after another.
     pub values: Vec<f64>,
 }
 
@@ -267,9 +282,13 @@ pub const ARRAY_ELEMS: usize = 32;
 
 /// Row-major result: `values[row * ARRAY_ELEMS + elem]`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ArrayColumn {
+    /// Records matched.
     pub rows: u64,
+    /// Each row's record index in the log.
     pub linenos: Vec<u64>,
+    /// `rows * ARRAY_ELEMS` samples, one row after another.
     pub values: Vec<i16>,
 }
 

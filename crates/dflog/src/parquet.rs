@@ -51,6 +51,7 @@ const SHORTS_LEN: i32 = 32;
 
 /// The files an export wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExportSummary {
     /// One entry per file, sorted by path.
     pub files: Vec<ExportedFile>,
@@ -58,6 +59,7 @@ pub struct ExportSummary {
 
 /// One file of an export.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExportedFile {
     /// `ATT.parquet`, or `IMU_0.parquet` when split by instance, inside
     /// the export's directory.
@@ -70,13 +72,24 @@ pub struct ExportedFile {
 /// unfinished: without its footer no reader opens it. A caller that wants
 /// a clean directory removes it.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ExportError {
     /// a name in the requested types that the log's formats do not define
     UnknownType(String),
     /// creating the directory or a file in it, or writing to the file
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        /// the directory or file
+        path: PathBuf,
+        /// what the operating system reported
+        source: io::Error,
+    },
     /// the parquet writer refused a batch or could not finish the file
-    Parquet { path: PathBuf, source: ParquetError },
+    Parquet {
+        /// the file being written
+        path: PathBuf,
+        /// what the parquet writer reported
+        source: ParquetError,
+    },
 }
 
 impl fmt::Display for ExportError {

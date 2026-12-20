@@ -25,7 +25,7 @@ doc = false
 dflog.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
+libc = "0.2.192"
 
 [features]
 # parquet export is opt-in: `cargo build --features parquet` (the library's

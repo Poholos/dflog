@@ -15,10 +15,16 @@ fn field_size(code: u8) -> usize {
 
 /// one decoded field value
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Value {
+    /// signed integer formats: `b`, `h`, `i`, `q`
     I64(i64),
+    /// unsigned integer formats: `B`, `M`, `H`, `I`, `Q`
     U64(u64),
+    /// float formats `f`, `d`, `g`, and the scaled fixed-point `c`, `C`,
+    /// `e`, `E`, `L`
     F64(f64),
+    /// string formats `n`, `N`, `Z`: non-ASCII bytes as '?', NULs trimmed
     Str(String),
     /// `a` format: `int16[32]` sample block
     Shorts(Vec<i16>),
@@ -35,6 +41,7 @@ impl Value {
         }
     }
 
+    /// string view; None for a value that is not a string
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
@@ -97,12 +104,15 @@ fn decode_value(code: u8, payload: &[u8], at: usize) -> Option<Value> {
 /// one record, decoded lazily field by field
 #[derive(Debug)]
 pub struct Record<'a> {
+    /// the record's index in the log
     pub lineno: u64,
+    /// the definition the record decodes under
     pub fmt: &'a FmtDef,
     payload: &'a [u8],
 }
 
 impl Record<'_> {
+    /// the record's message name
     pub fn type_name(&self) -> &str {
         &self.fmt.name
     }
@@ -266,13 +276,10 @@ mod tests {
 
         // PARM names are 'N' strings
         let first_parm = log.records_of(&["PARM"]).next().expect("PARM record");
+        let name = first_parm.value("Name").unwrap();
         assert!(
-            !first_parm
-                .value("Name")
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .is_empty()
+            matches!(name.as_str(), Some(s) if !s.is_empty()),
+            "{name:?}"
         );
     }
 

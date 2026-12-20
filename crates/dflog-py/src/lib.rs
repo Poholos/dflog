@@ -34,6 +34,10 @@ fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
         Value::F64(v) => v.into_py_any(py),
         Value::Str(v) => v.into_py_any(py),
         Value::Shorts(v) => v.clone().into_py_any(py),
+        // a value type newer than this binding: say so rather than guess
+        other => Err(PyValueError::new_err(format!(
+            "dflog-py cannot convert {other:?}"
+        ))),
     }
 }
 

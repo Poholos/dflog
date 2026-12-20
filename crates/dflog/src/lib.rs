@@ -26,6 +26,10 @@
 //!   indexed; the scan stops there and flags the log as truncated.
 //! - Inside an indexed record's payload nothing is a header.
 
+// dflog is published, so a new variant must not break a caller's
+// build, and neither may a new field.
+#![warn(clippy::exhaustive_enums, clippy::exhaustive_structs)]
+
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
@@ -49,7 +53,9 @@ pub mod time;
 pub mod units;
 pub mod write;
 
+/// First byte of every record's header.
 pub const HEAD_BYTE1: u8 = 0xA3;
+/// Second byte of every record's header.
 pub const HEAD_BYTE2: u8 = 0x95;
 /// message type of the `FMT` record
 pub const FMT_TYPE: u8 = 0x80;
@@ -75,6 +81,10 @@ pub fn field_size(code: u8) -> Option<usize> {
 
 /// Index of every record found in a dataflash log.
 #[derive(Debug, Default)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a record's offset and type are all the scan records about it"
+)]
 pub struct LogIndex {
     /// Byte offset of each record's 0xA3 header, in scan order.
     pub offsets: Vec<u64>,
@@ -83,10 +93,12 @@ pub struct LogIndex {
 }
 
 impl LogIndex {
+    /// Number of records indexed.
     pub fn len(&self) -> usize {
         self.offsets.len()
     }
 
+    /// Whether the scan indexed no records.
     pub fn is_empty(&self) -> bool {
         self.offsets.is_empty()
     }
@@ -94,12 +106,21 @@ impl LogIndex {
 
 /// One accepted `FMT` definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "mirrors the fields of the format's FMT record"
+)]
 pub struct FmtDef {
+    /// Message type id the definition is for.
     pub id: u8,
     /// full record length including the 3 header bytes
     pub length: usize,
+    /// Message name, such as `ATT`.
     pub name: String,
+    /// Format characters, one per field (see [`field_size`]).
     pub format: String,
+    /// Field names, one per format character when the definition is well
+    /// formed; a definition whose counts differ is still accepted.
     pub labels: Vec<String>,
 }
 
@@ -163,6 +184,7 @@ fn ascii_trim_nul(bytes: &[u8]) -> String {
 
 /// What the scan saw besides the records it indexed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScanStats {
     /// headers whose type had no accepted format at that point
     pub unknown_type_records: u64,
@@ -174,13 +196,16 @@ pub struct ScanStats {
 
 /// Everything one pass over a log produces.
 #[derive(Debug, Default)]
+#[non_exhaustive]
 pub struct Scan {
+    /// Where each record starts, and its type.
     pub index: LogIndex,
     /// accepted definitions by message type id, the last one per id winning
     pub fmts: HashMap<u8, FmtDef>,
     /// message name -> type id, the last accepted `FMT` per name winning; a
     /// name is dropped when its type is redefined under another name
     pub name_to_id: HashMap<String, u8>,
+    /// What the scan saw besides the records it indexed.
     pub stats: ScanStats,
 }
 
@@ -265,6 +290,7 @@ pub fn scan(data: &[u8]) -> Scan {
 
 /// The bytes of a log, however they were obtained. Dereferences to the
 /// byte slice.
+#[non_exhaustive]
 pub enum Source {
     /// a log held in memory
     Memory(Vec<u8>),
@@ -291,6 +317,7 @@ impl Source {
             // SAFETY: the mapping is read-only; the file changing underneath
             // it is undefined, as it is for any reader of a file being
             // written
+            #[expect(unsafe_code, reason = "memmap2 cannot map a file safely")]
             let map = unsafe { Mmap::map(&file)? };
             Ok(Source::Mapped(map))
         }
@@ -344,12 +371,14 @@ pub fn scan_file(path: &Path) -> io::Result<Scan> {
 #[derive(Debug)]
 pub struct Log {
     source: Source,
+    /// Where each record starts, and its type.
     pub index: LogIndex,
     /// accepted definitions by message type id, the last one per id winning
     pub fmts: HashMap<u8, FmtDef>,
     /// message name -> type id, the last accepted `FMT` per name winning; a
     /// name is dropped when its type is redefined under another name
     pub name_to_id: HashMap<String, u8>,
+    /// What the scan saw besides the records it indexed.
     pub stats: ScanStats,
 }
 
@@ -677,14 +706,14 @@ mod tests {
     #[test]
     fn an_empty_log_has_no_data() {
         let log = Log::from_bytes(&[]);
-        assert!(log.data().is_empty());
+        assert_eq!(log.data(), b"");
         assert!(log.index.is_empty());
 
         let path =
             std::env::temp_dir().join(format!("dflog-empty-source-{}.bin", std::process::id()));
         std::fs::write(&path, []).unwrap();
         let opened = Log::open(&path).unwrap();
-        assert!(opened.data().is_empty());
+        assert_eq!(opened.data(), b"");
         assert!(scan_file(&path).unwrap().index.is_empty());
         std::fs::remove_file(&path).unwrap();
     }

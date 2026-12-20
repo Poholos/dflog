@@ -19,7 +19,9 @@ use std::io::{self, Write};
 
 use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, FmtDef, HEADER_LEN, ScanStats};
 
+/// What [`convert`] wrote, and what its scan saw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RenderStats {
     /// lines written
     pub records: u64,
@@ -587,7 +589,7 @@ mod tests {
     #[test]
     fn empty_input_renders_nothing() {
         let (text, stats) = convert_to_string(&[]);
-        assert!(text.is_empty());
+        assert_eq!(text, "");
         assert_eq!(stats.records, 0);
     }
 

@@ -1,9 +1,10 @@
 # Every push and pull request: format, lints, docs, tests, the mmap-free build
 # (natively and for the web) and the dependency policy on Linux, the test
-# suite on Windows too. The toolchain comes from rust-toolchain.toml. The
-# Python extension does not link as a test binary, so its functional tests
-# and the pymavlink oracle run through crates/dflog-py/run-tests.sh in a
-# job of their own.
+# suite on Windows too, and a check on the minimum Rust version
+# (rust-version). The toolchain comes from rust-toolchain.toml, except in
+# that check. The Python extension does not link as a test binary, so its
+# functional tests and the pymavlink oracle run through
+# crates/dflog-py/run-tests.sh in a job of their own.
 name: CI
 
 on:
@@ -47,6 +48,24 @@ jobs:
       - name: Check the web build
         if: runner.os == 'Linux'
         run: cargo check -p dflog --no-default-features --target wasm32-unknown-unknown
+
+  # rust-toolchain.toml builds everything else with a newer toolchain, so
+  # this job keeps the promised minimum (rust-version) true.
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # installed and made the job's toolchain before the cache, which keys
+      # on the active rustc
+      - name: Install the minimum
+        run: |
+          msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+      - name: Check on the minimum
+        run: cargo check --workspace --all-features --locked
 
   python:
     name: Python extension and pymavlink oracle

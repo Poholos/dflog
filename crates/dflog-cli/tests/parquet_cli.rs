@@ -47,7 +47,7 @@ fn each_file_is_reported_with_its_rows() {
 
     let out = dflog(&["parquet", log.to_str().unwrap(), dir.to_str().unwrap()]);
     assert!(out.status.success(), "{}", stderr(&out));
-    assert!(out.stdout.is_empty());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert_eq!(
         stderr(&out),
         format!(

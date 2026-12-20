@@ -19,6 +19,7 @@ use crate::access::Value;
 
 /// units/multiplier metadata for one message field
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct FieldMeta {
     /// unit id char from FMTU; None when the log marks the field '-'
     pub unit_id: Option<char>,

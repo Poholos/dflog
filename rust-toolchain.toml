@@ -2,7 +2,7 @@
 # as rustup finds them, so artifacts differ by target, not toolchain. Bump
 # the minor version deliberately, not as a side effect.
 [toolchain]
-channel = "1.98"
+channel = "1.100"
 components = ["rustfmt", "clippy"]
 # the core must keep building for the web; CI checks it
 targets = ["wasm32-unknown-unknown"]

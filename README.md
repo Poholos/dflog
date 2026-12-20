@@ -40,7 +40,8 @@ The toolchain is pinned in `rust-toolchain.toml`. CI runs `cargo fmt
 --check` on the workspace and on `fuzz/`, `cargo clippy --workspace
 --all-targets --all-features` and `cargo doc --workspace --all-features
 --no-deps` with warnings as errors, and `cargo deny check`; all of them
-must pass. The Python extension has its own runner,
+must pass. It also checks the workspace on the minimum Rust version, the
+`rust-version` in `Cargo.toml`. The Python extension has its own runner,
 `crates/dflog-py/run-tests.bat` (`run-tests.sh` on Linux and macOS); with
 pymavlink installed it also compares every record, field value and
 timestamp of the SITL corpus against pymavlink's `DFReader`, an

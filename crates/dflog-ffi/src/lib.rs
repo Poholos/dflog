@@ -8,6 +8,11 @@
 //!   `dflog_index_free`. The `offsets`/`types` pointers stay valid until then.
 //! - Panics never cross the boundary: they convert to `DFLOG_ERR_PANIC`.
 
+#![expect(
+    unsafe_code,
+    reason = "the crate is the C ABI: exported symbols and raw pointers from C"
+)]
+
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -15,16 +20,25 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::ptr;
 
+/// Success.
 pub const DFLOG_OK: i32 = 0;
+/// A null pointer, a string that is not valid UTF-8, or an error buffer
+/// of no capacity.
 pub const DFLOG_ERR_BAD_ARGUMENT: i32 = -1;
+/// The log could not be opened or read.
 pub const DFLOG_ERR_IO: i32 = -2;
+/// dflog panicked; `dflog_last_error` says where.
 pub const DFLOG_ERR_PANIC: i32 = -3;
 
 /// Bumped when the ABI changes shape; a host checks it before any other call.
 pub const DFLOG_ABI_VERSION: u32 = 5;
 
+/// The log has no GPS fix to tie board time to UTC.
 pub const DFLOG_ERR_NO_TIME_BASE: i32 = -5;
 
+/// A column query failed: an unknown type or field, a field of the wrong
+/// kind, a type without an instance field, or a type whose `FMT` format
+/// and labels disagree.
 pub const DFLOG_ERR_QUERY: i32 = -4;
 
 thread_local! {
@@ -35,11 +49,16 @@ fn set_last_error(message: String) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = message);
 }
 
+/// A log's record index, from `dflog_scan_file`; release with
+/// `dflog_index_free`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct DflogIndex {
+    /// Records in the log.
     pub count: u64,
+    /// `count` byte offsets, one per record header.
     pub offsets: *const u64,
+    /// `count` message type ids, parallel to `offsets`.
     pub types: *const u8,
     // owned storage the raw pointers refer to; not part of the C layout
     // contract - the C side must treat this struct as opaque beyond `types`
@@ -47,6 +66,7 @@ pub struct DflogIndex {
     types_vec: Vec<u8>,
 }
 
+/// The ABI version this library was built with ([`DFLOG_ABI_VERSION`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn dflog_abi_version() -> u32 {
     DFLOG_ABI_VERSION
@@ -130,9 +150,13 @@ pub struct DflogFile {
 #[repr(C)]
 #[derive(Debug)]
 pub struct DflogColumns {
+    /// Records matched.
     pub rows: u64,
+    /// Fields asked for.
     pub cols: u32,
+    /// `rows` record indexes in the log.
     pub linenos: *const u64,
+    /// `rows * cols` values.
     pub values: *const f64,
     // rust-owned storage; opaque to the C side beyond `values`
     linenos_vec: Vec<u64>,
@@ -298,9 +322,13 @@ unsafe fn get_columns_impl(
 #[repr(C)]
 #[derive(Debug)]
 pub struct DflogArrayColumn {
+    /// Records matched.
     pub rows: u64,
+    /// Samples per row: 32.
     pub elems: u32,
+    /// `rows` record indexes in the log.
     pub linenos: *const u64,
+    /// `rows * elems` samples.
     pub values: *const i16,
     // rust-owned storage; opaque to the C side beyond `values`
     linenos_vec: Vec<u64>,

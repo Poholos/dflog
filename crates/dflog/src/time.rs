@@ -63,6 +63,10 @@ const FIX_3D: f64 = 3.0;
 /// the established correlation: a UTC base plus the board-time offset it
 /// corresponds to
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "a UTC base and a board-time offset say all there is; callers build it by its fields"
+)]
 pub struct TimeBase {
     /// unix ms (UTC) of the correlation point
     pub gps_start_unix_ms: i64,
