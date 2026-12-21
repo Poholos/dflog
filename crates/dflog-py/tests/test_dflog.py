@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 import dflog
+import synthetic
 
 CORPUS = Path(__file__).resolve().parents[3] / "testdata"
 
@@ -139,6 +140,24 @@ def test_from_bytes_and_empty():
         raise AssertionError("expected OSError")
     except OSError:
         pass
+
+
+def test_file_data_is_bytes():
+    log = dflog.Log.from_bytes(synthetic.file_log())
+    assert log.types == {"FMT": 2, "FILE": 4}
+    messages = list(log.messages(types=["FILE"]))
+
+    # every record gives its 64 bytes as logged, zeros and high bytes kept
+    for m in messages:
+        assert isinstance(m["Data"], bytes) and len(m["Data"]) == 64
+        assert isinstance(m["FileName"], str)
+    assert messages[0]["Data"] == synthetic.BINARY_FILE[:64]
+    assert messages[2]["Length"] == 150 - 128
+    assert messages[2]["Data"][22:] == bytes(64 - 22)
+
+    # so a stored file reads back whole, binary or text
+    assert synthetic.stored_file(messages, "@SYS/blob.bin") == synthetic.BINARY_FILE
+    assert synthetic.stored_file(messages, "@SYS/uarts.txt") == synthetic.TEXT_FILE
 
 
 def main():

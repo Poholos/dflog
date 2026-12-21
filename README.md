@@ -11,6 +11,38 @@ Units, multipliers and instance fields come from the log's own `FMT`,
 `FMTU`, `UNIT` and `MULT` records; GPS messages give the wall-clock time
 base.
 
+## Install
+
+```sh
+pip install dflog          # Python module
+cargo install dflog-cli    # command line; --features parquet adds the export
+cargo add dflog            # Rust library
+```
+
+The cargo lines need Rust 1.100 or later.
+
+[`examples/fleet`](examples/fleet) runs one query across a folder of logs,
+through Parquet and DuckDB.
+
+## Speed
+
+From Python, against pymavlink's `DFReader` on the same file, a real
+ArduPlane flight log (59 MiB, 1.83M records):
+
+| | pymavlink | dflog | |
+|---|---|---|---|
+| Open | 0.055 s | 0.024 s | 2.3x |
+| Decode every message | 5.02 s | 1.19 s | 4.2x |
+| File to ATT columns | 0.393 s | 0.033 s | 12.0x |
+
+The last row is a `recv_match` loop filling numpy arrays against dflog's
+`columns()`, from opening the file to the arrays. Both give the same
+values, for these columns and for every other field in the log. dflog
+0.3.0, pymavlink 2.4.50, Python 3.14.7, Windows 11, median of three.
+
+The [module's README](crates/dflog-py/README.md#speed) says where to get
+the log and how the times were taken.
+
 ## Crates
 
 - `crates/dflog` - the library: scan and index, record access, typed

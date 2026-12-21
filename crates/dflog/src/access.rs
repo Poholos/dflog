@@ -5,6 +5,10 @@
 //! format-char scaling as `columns` (c/C/e/E per cent, L degrees). Records are
 //! indexed complete, so zero-filled bytes only appear when a type was
 //! redefined with a longer layout.
+//!
+//! One string field is not text: the `Z` field of a `FILE` record carries a
+//! piece of a file the autopilot stored in the log, which may be binary. It
+//! decodes as [`Value::Bytes`], untouched, as pymavlink's `DFReader` does.
 
 use crate::columns::half_to_f32;
 use crate::{FmtDef, Log};
@@ -24,8 +28,12 @@ pub enum Value {
     /// float formats `f`, `d`, `g`, and the scaled fixed-point `c`, `C`,
     /// `e`, `E`, `L`
     F64(f64),
-    /// string formats `n`, `N`, `Z`: non-ASCII bytes as '?', NULs trimmed
+    /// string formats `n`, `N`, `Z` (but see `Bytes`): non-ASCII bytes as
+    /// '?', NULs trimmed
     Str(String),
+    /// the `Z` field of a `FILE` record: all 64 bytes as logged. The
+    /// record's `Length` field says how many of them belong to the file.
+    Bytes(Vec<u8>),
     /// `a` format: `int16[32]` sample block
     Shorts(Vec<i16>),
 }
@@ -48,6 +56,21 @@ impl Value {
             _ => None,
         }
     }
+
+    /// byte view; None for a value that is not [`Value::Bytes`]
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Value::Bytes(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a field holds file contents, not text: the `Z` field of a
+/// `FILE` record. Text decoding would replace its non-ASCII bytes and trim
+/// zeros that are part of the file.
+pub(crate) fn is_file_data(type_name: &str, code: u8) -> bool {
+    code == b'Z' && type_name == "FILE"
 }
 
 fn zero_padded64(payload: &[u8], at: usize) -> [u8; 64] {
@@ -68,8 +91,11 @@ fn ascii_lossy_trim(bytes: &[u8]) -> String {
 }
 
 /// None for format chars with no known decoding
-fn decode_value(code: u8, payload: &[u8], at: usize) -> Option<Value> {
+fn decode_value(type_name: &str, code: u8, payload: &[u8], at: usize) -> Option<Value> {
     let b = zero_padded64(payload, at);
+    if is_file_data(type_name, code) {
+        return Some(Value::Bytes(b.to_vec()));
+    }
     Some(match code {
         b'b' => Value::I64(i64::from(b[0] as i8)),
         b'B' | b'M' => Value::U64(u64::from(b[0])),
@@ -126,7 +152,7 @@ impl Record<'_> {
             return None;
         }
         let at: usize = codes[..pos].iter().map(|&c| field_size(c)).sum();
-        decode_value(codes[pos], self.payload, at)
+        decode_value(&self.fmt.name, codes[pos], self.payload, at)
     }
 
     /// (label, value) pairs for every decodable field, in format order
@@ -137,7 +163,7 @@ impl Record<'_> {
         for (pos, &code) in codes.iter().enumerate() {
             if let (Some(label), Some(value)) = (
                 self.fmt.labels.get(pos),
-                decode_value(code, self.payload, at),
+                decode_value(&self.fmt.name, code, self.payload, at),
             ) {
                 out.push((label.as_str(), value));
             }
@@ -281,6 +307,44 @@ mod tests {
             matches!(name.as_str(), Some(s) if !s.is_empty()),
             "{name:?}"
         );
+    }
+
+    /// A `FILE` record's data comes back as the bytes logged: binary
+    /// content unchanged and zeros kept, where text decoding would write
+    /// '?' for the high bytes and trim the zeros.
+    #[test]
+    fn file_data_decodes_as_bytes() {
+        let mut data = vec![0u8; 64];
+        data[..6].copy_from_slice(&[0x00, 0xFF, 0x80, b'a', 0x00, 0x7F]);
+        let mut w = crate::write::LogWriter::new();
+        w.define(1, "FILE", "NIBZ", &["FileName", "Offset", "Length", "Data"])
+            .unwrap();
+        w.define(2, "NOTE", "Z", &["Data"]).unwrap();
+        w.record(
+            "FILE",
+            &[
+                Value::Str("blob.bin".into()),
+                Value::U64(0),
+                Value::U64(6),
+                Value::Bytes(data.clone()),
+            ],
+        )
+        .unwrap();
+        w.record("NOTE", &[Value::Str("plain text".into())])
+            .unwrap();
+        let log = Log::from_bytes(w.bytes());
+
+        let file = log.records_of(&["FILE"]).next().expect("FILE record");
+        let value = file.value("Data").unwrap();
+        assert_eq!(value.as_bytes(), Some(data.as_slice()));
+        assert_eq!(value.as_str(), None);
+        assert_eq!(file.values()[3], ("Data", Value::Bytes(data)));
+        // the record's other strings are still text
+        assert_eq!(file.value("FileName").unwrap().as_str(), Some("blob.bin"));
+
+        // a Z field of any other type is text, as before
+        let note = log.records_of(&["NOTE"]).next().expect("NOTE record");
+        assert_eq!(note.value("Data").unwrap().as_str(), Some("plain text"));
     }
 
     #[test]

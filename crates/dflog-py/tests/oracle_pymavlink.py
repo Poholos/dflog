@@ -1,6 +1,7 @@
 """Cross-check dflog against pymavlink's DFReader, message by message.
 
-Usage: python oracle_pymavlink.py [log.bin ...]   (default: the SITL corpus)
+Usage: python oracle_pymavlink.py [log.bin ...]
+(default: the SITL corpus, then a small log of FILE records built by hand)
 
 DFReader is an independent implementation of the same format, so agreement
 on every record, every field value and every timestamp is strong evidence
@@ -9,7 +10,8 @@ that both read the format as written. Compared per log:
 - the message sequence: same count, same type at every position
 - every field of every message: exact equality for numbers and strings,
   element-wise for `a` arrays (DFReader divides scaled fields by 100 or
-  1e7 as dflog does, so scaled values compare exactly too)
+  1e7 as dflog does, so scaled values compare exactly too), and bytes for
+  FILE.Data, the one string field both readers leave undecoded
 - the columnar path: dflog's numpy columns equal the per-message values
 - timestamps: dflog's time base applied to each message's TimeUS agrees
   with DFReader's per-message timestamp to within a millisecond, the
@@ -27,6 +29,7 @@ Exit status 1 on any disagreement, with the first differences listed.
 """
 import math
 import sys
+import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -34,6 +37,7 @@ import numpy as np
 from pymavlink import DFReader
 
 import dflog
+import synthetic
 
 CORPUS = Path(__file__).resolve().parents[3] / "testdata"
 DEFAULT_LOGS = ["copter.bin", "plane.bin", "rover.bin", "copter-isbd.bin"]
@@ -47,7 +51,8 @@ def same_value(ref, ours):
         if isinstance(ref, str) or isinstance(ours, str):
             return False
         return (math.isnan(ref) and math.isnan(ours)) or ref == ours
-    if isinstance(ref, str):
+    if isinstance(ref, (str, bytes)):
+        # a str never equals bytes, so the type is compared too
         return ref == ours
     if hasattr(ref, "tolist"):  # array.array for 'a' fields
         return list(ref) == list(np.asarray(ours).ravel())
@@ -75,6 +80,9 @@ def check_log(path):
     ref = DFReader.DFReader_binary(str(path))
     ours = dflog.Log(str(path))
     ref_msgs = read_all(ref)
+    # DFReader keeps the file mapped; on Windows that would stop the
+    # scratch log from being deleted
+    ref.close()
     our_msgs = list(ours.messages())
 
     # the message sequence
@@ -140,7 +148,18 @@ def check_log(path):
 
 
 def main(argv):
-    paths = [Path(a) for a in argv[1:]] or [CORPUS / name for name in DEFAULT_LOGS]
+    paths = [Path(a) for a in argv[1:]]
+    with tempfile.TemporaryDirectory() as scratch:
+        if not paths:
+            # the corpus has no FILE records: ArduPilot stores files in the
+            # log when the vehicle arms, and these vehicles never did
+            files = Path(scratch) / "files.bin"
+            files.write_bytes(synthetic.file_log())
+            paths = [CORPUS / name for name in DEFAULT_LOGS] + [files]
+        return compare(paths)
+
+
+def compare(paths):
     failed = False
     for path in paths:
         summary, problems = check_log(path)

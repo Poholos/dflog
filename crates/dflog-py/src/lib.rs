@@ -1,8 +1,9 @@
 //! Python bindings for dflog: a fast, columnar-first reader for
 //! ArduPilot dataflash `.bin` logs, with a DFReader-style message iterator
 //! for migration. Values decode exactly as the general access layer does
-//! (format-char scaling on c/C/e/E/L, plain trimmed strings, raw mode numbers);
-//! units and multipliers are exposed as metadata, never applied.
+//! (format-char scaling on c/C/e/E/L, plain trimmed strings, raw mode numbers,
+//! `FILE.Data` as bytes); units and multipliers are exposed as metadata, never
+//! applied.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -10,7 +11,7 @@ use std::sync::OnceLock;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIOError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 
 use numpy::prelude::*;
 
@@ -33,6 +34,7 @@ fn value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
         Value::U64(v) => v.into_py_any(py),
         Value::F64(v) => v.into_py_any(py),
         Value::Str(v) => v.into_py_any(py),
+        Value::Bytes(v) => Ok(PyBytes::new(py, v).into_any().unbind()),
         Value::Shorts(v) => v.clone().into_py_any(py),
         // a value type newer than this binding: say so rather than guess
         other => Err(PyValueError::new_err(format!(

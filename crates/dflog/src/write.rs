@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::access::Value;
+use crate::access::{Value, is_file_data};
 use crate::{FMT_PAYLOAD_LEN, FMT_TYPE, FmtDef, HEAD_BYTE1, HEAD_BYTE2, field_size};
 
 /// Why a definition or a record could not be written.
@@ -166,6 +166,9 @@ impl LogWriter {
     /// order. Integer fields take `I64` or `U64` values within their range,
     /// or an `F64` holding a whole number; float and scaled fields take
     /// `F64`; strings take `Str` that fit; `a` takes exactly 32 `Shorts`.
+    /// The `Z` field of a `FILE` record holds file contents: it takes up
+    /// to 64 `Bytes`, zero-filled to 64, or a `Str`, and reads back as
+    /// `Bytes` either way.
     ///
     /// # Errors
     ///
@@ -187,7 +190,11 @@ impl LogWriter {
         }
         let mut payload = Vec::with_capacity(def.payload_len());
         for ((code, label), value) in def.format.bytes().zip(&def.labels).zip(values) {
-            encode(code, value, &mut payload).ok_or_else(|| WriteError::BadValue {
+            let encoded = match value {
+                Value::Bytes(data) if is_file_data(name, code) => push_bytes(data, &mut payload),
+                _ => encode(code, value, &mut payload),
+            };
+            encoded.ok_or_else(|| WriteError::BadValue {
                 type_name: name.to_string(),
                 field: label.clone(),
                 code: code as char,
@@ -277,6 +284,16 @@ fn push_str(text: &str, len: usize, out: &mut Vec<u8>) -> Option<()> {
     }
     out.extend_from_slice(text.as_bytes());
     out.extend(std::iter::repeat_n(0u8, len - text.len()));
+    Some(())
+}
+
+/// file contents for the `Z` field of a `FILE` record, zero-filled to 64
+fn push_bytes(data: &[u8], out: &mut Vec<u8>) -> Option<()> {
+    if data.len() > 64 {
+        return None;
+    }
+    out.extend_from_slice(data);
+    out.extend(std::iter::repeat_n(0u8, 64 - data.len()));
     Some(())
 }
 
@@ -514,6 +531,46 @@ mod tests {
                 &[Value::Str(String::new()), Value::Str("x".repeat(65))]
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn bytes_are_for_file_data_alone() {
+        let mut w = LogWriter::new();
+        w.define(1, "FILE", "NZ", &["FileName", "Data"]).unwrap();
+        w.define(2, "NOTE", "NZ", &["Name", "Data"]).unwrap();
+        let name = || Value::Str("f".into());
+
+        // short contents are zero-filled, text is taken too, and both
+        // read back as the field's 64 bytes
+        w.record("FILE", &[name(), Value::Bytes(vec![0xFF, 0x00, 0x01])])
+            .unwrap();
+        w.record("FILE", &[name(), Value::Str("text".into())])
+            .unwrap();
+        let log = crate::Log::from_bytes(w.bytes());
+        let data: Vec<Value> = log
+            .records_of(&["FILE"])
+            .map(|r| r.value("Data").unwrap())
+            .collect();
+        let mut binary = vec![0u8; 64];
+        binary[..3].copy_from_slice(&[0xFF, 0x00, 0x01]);
+        let mut text = vec![0u8; 64];
+        text[..4].copy_from_slice(b"text");
+        assert_eq!(data, [Value::Bytes(binary), Value::Bytes(text)]);
+
+        // more than the field holds
+        assert!(
+            w.record("FILE", &[name(), Value::Bytes(vec![0; 65])])
+                .is_err()
+        );
+        // not in a text field: another type's Z, or FILE's own name
+        assert!(
+            w.record("NOTE", &[name(), Value::Bytes(vec![1, 2])])
+                .is_err()
+        );
+        assert!(
+            w.record("FILE", &[Value::Bytes(vec![1, 2]), Value::Bytes(vec![])])
+                .is_err()
         );
     }
 

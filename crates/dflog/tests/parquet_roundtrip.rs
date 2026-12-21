@@ -8,12 +8,14 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use arrow_array::{
-    Array, FixedSizeListArray, Float64Array, Int16Array, StringArray, TimestampMicrosecondArray,
-    UInt64Array,
+    Array, BinaryArray, FixedSizeListArray, Float64Array, Int16Array, StringArray,
+    TimestampMicrosecondArray, UInt64Array,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::basic::Compression;
 
+use dflog::access::Value;
+use dflog::write::LogWriter;
 use dflog::{Log, columns};
 
 fn testdata(name: &str) -> PathBuf {
@@ -169,6 +171,54 @@ fn strings_and_arrays_round_trip() {
             row += 1;
         }
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The contents of a file stored in the log survive as binary: high bytes
+/// and zeros unchanged, all 64 bytes of each record.
+#[test]
+fn file_data_round_trips_as_binary() {
+    let mut chunks = [vec![0u8; 64], vec![0u8; 64]];
+    chunks[0][..5].copy_from_slice(&[0xFF, 0x00, 0x80, b'a', 0x00]);
+    chunks[1][..3].copy_from_slice(b"end");
+    let mut w = LogWriter::new();
+    w.define(1, "FILE", "NIBZ", &["FileName", "Offset", "Length", "Data"])
+        .unwrap();
+    for (i, chunk) in chunks.iter().enumerate() {
+        w.record(
+            "FILE",
+            &[
+                Value::Str("blob.bin".into()),
+                Value::U64(i as u64 * 64),
+                Value::U64(if i == 0 { 64 } else { 3 }),
+                Value::Bytes(chunk.clone()),
+            ],
+        )
+        .unwrap();
+    }
+    let log = Log::from_bytes(w.bytes());
+    let dir = export_dir("file");
+    dflog::parquet::export(&log, &dir, None, false).unwrap();
+
+    let batches = read_all(&dir.join("FILE.parquet"));
+    let data = batches[0]
+        .column_by_name("Data")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<BinaryArray>()
+        .expect("Data is a binary column");
+    assert_eq!(data.len(), 2);
+    assert_eq!(data.value(0), chunks[0].as_slice());
+    assert_eq!(data.value(1), chunks[1].as_slice());
+    // the name beside it is still text
+    let name = batches[0]
+        .column_by_name("FileName")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(name.value(0), "blob.bin");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1,11 +1,12 @@
 //! Parquet export, behind the `parquet` feature: one file per message type,
 //! or per instance value, with columns typed from the format characters
 //! through the access layer (the format's scaling on `c`, `C`, `e`, `E` and
-//! `L` fields, plain trimmed strings, mode numbers for `M`, and `a` fields
-//! as `fixed_size_list<int16, 32>`). Every file carries `lineno`, the
-//! record's index in the log, and, when the log has a GPS time base and the
-//! type a `TimeUS` field, `time_utc` as a microsecond UTC timestamp. Files
-//! are Snappy-compressed, as pyarrow and pandas write them by default.
+//! `L` fields, plain trimmed strings, mode numbers for `M`, `a` fields as
+//! `fixed_size_list<int16, 32>`, and the file contents in `FILE.Data` as
+//! `binary`). Every file carries `lineno`, the record's index in the log,
+//! and, when the log has a GPS time base and the type a `TimeUS` field,
+//! `time_utc` as a microsecond UTC timestamp. Files are Snappy-compressed,
+//! as pyarrow and pandas write them by default.
 //!
 //! ```no_run
 //! use std::path::Path;
@@ -32,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow_array::builder::{
-    FixedSizeListBuilder, Float64Builder, Int16Builder, Int64Builder, StringBuilder,
+    BinaryBuilder, FixedSizeListBuilder, Float64Builder, Int16Builder, Int64Builder, StringBuilder,
     TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_array::{ArrayRef, RecordBatch};
@@ -117,6 +118,7 @@ enum ColBuilder {
     U64(UInt64Builder),
     F64(Float64Builder),
     Str(StringBuilder),
+    Bytes(BinaryBuilder),
     Shorts(FixedSizeListBuilder<Int16Builder>),
 }
 
@@ -127,6 +129,7 @@ impl ColBuilder {
             Value::U64(_) => ColBuilder::U64(UInt64Builder::new()),
             Value::F64(_) => ColBuilder::F64(Float64Builder::new()),
             Value::Str(_) => ColBuilder::Str(StringBuilder::new()),
+            Value::Bytes(_) => ColBuilder::Bytes(BinaryBuilder::new()),
             Value::Shorts(_) => {
                 ColBuilder::Shorts(FixedSizeListBuilder::new(Int16Builder::new(), SHORTS_LEN))
             }
@@ -139,6 +142,7 @@ impl ColBuilder {
             ColBuilder::U64(_) => DataType::UInt64,
             ColBuilder::F64(_) => DataType::Float64,
             ColBuilder::Str(_) => DataType::Utf8,
+            ColBuilder::Bytes(_) => DataType::Binary,
             ColBuilder::Shorts(_) => DataType::FixedSizeList(
                 Arc::new(Field::new("item", DataType::Int16, true)),
                 SHORTS_LEN,
@@ -152,6 +156,7 @@ impl ColBuilder {
             (ColBuilder::U64(b), Value::U64(v)) => b.append_value(*v),
             (ColBuilder::F64(b), Value::F64(v)) => b.append_value(*v),
             (ColBuilder::Str(b), Value::Str(v)) => b.append_value(v),
+            (ColBuilder::Bytes(b), Value::Bytes(v)) => b.append_value(v),
             (ColBuilder::Shorts(b), Value::Shorts(v)) => {
                 b.values().append_slice(v);
                 b.append(true);
@@ -168,6 +173,7 @@ impl ColBuilder {
             ColBuilder::U64(b) => b.append_null(),
             ColBuilder::F64(b) => b.append_null(),
             ColBuilder::Str(b) => b.append_null(),
+            ColBuilder::Bytes(b) => b.append_null(),
             ColBuilder::Shorts(b) => {
                 for _ in 0..SHORTS_LEN {
                     b.values().append_null();
@@ -183,6 +189,7 @@ impl ColBuilder {
             ColBuilder::U64(b) => Arc::new(b.finish()),
             ColBuilder::F64(b) => Arc::new(b.finish()),
             ColBuilder::Str(b) => Arc::new(b.finish()),
+            ColBuilder::Bytes(b) => Arc::new(b.finish()),
             ColBuilder::Shorts(b) => Arc::new(b.finish()),
         }
     }
