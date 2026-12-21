@@ -5,7 +5,8 @@
 # comes from rust-toolchain.toml, except in that check. The Python
 # extension does not link as a test binary, so its functional tests and
 # the pymavlink oracle run through crates/dflog-py/run-tests.sh in a job
-# of their own.
+# of their own. Another job runs the fleet example, so a change to the
+# Parquet export that breaks it fails the build.
 name: CI
 
 on:
@@ -90,6 +91,22 @@ jobs:
         run: pip install numpy pymavlink
       - name: Test the extension and compare with DFReader
         run: sh crates/dflog-py/run-tests.sh
+
+  fleet:
+    name: Fleet example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build the command line with Parquet export
+        run: cargo build --release -p dflog-cli --features parquet --locked
+      - name: Install DuckDB
+        run: pip install duckdb==2.0.1
+      - name: Run the example
+        run: python examples/fleet/fleet.py
 
   deny:
     name: Dependency policy
