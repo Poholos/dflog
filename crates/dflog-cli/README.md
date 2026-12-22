@@ -41,8 +41,9 @@ cargo install dflog-cli --features parquet
 
 - `files` lists the files the autopilot stored in the log: on arming,
   ArduPilot copies in a set of system files, such as `@SYS/uarts.txt`,
-  `@SYS/threads.txt` and the board's `@ROMFS/hwdef.dat`. Each line is a
-  file's size and name. With an output folder it writes them there:
+  `@SYS/threads.txt` and the board's `@ROMFS/hwdef.dat`. A log can hold
+  others too, such as a Lua script. Each line is a file's size and name.
+  With an output folder it writes them there:
 
   ```text
   $ dflog files flight.bin stored
