@@ -7,6 +7,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use dflog::access::Value;
+use dflog::write::LogWriter;
 use dflog::{Log, columns, render, scan};
 
 /// xorshift64* - deterministic, no external deps, no wall clock
@@ -111,8 +113,49 @@ fn exercise(data: &[u8]) {
     for record in log.records().take(64) {
         let _ = record.values();
     }
+    let _ = dflog::files::stored(&log);
     let _ = log.time_base();
     let _ = log.units();
+}
+
+/// A log of stored files, which the SITL logs lack: without it no input
+/// here reaches the code that puts files together. Every way a piece can
+/// arrive: in order, as a second copy, after a gap, twice, and out of
+/// order. Also `fuzz/seeds/stored-files.bin`, a seed for the fuzz
+/// campaign, kept out of `testdata`, where every file is a SITL log.
+fn stored_files_seed() -> Vec<u8> {
+    let mut w = LogWriter::new();
+    w.define(1, "FILE", "NIBZ", &["FileName", "Offset", "Length", "Data"])
+        .unwrap();
+    let mut piece = |name: &str, offset: u64, bytes: &[u8]| {
+        w.record(
+            "FILE",
+            &[
+                Value::Str(name.into()),
+                Value::U64(offset),
+                Value::U64(bytes.len() as u64),
+                Value::Bytes(bytes.to_vec()),
+            ],
+        )
+        .unwrap();
+    };
+    let blob: Vec<u8> = (0..150u32).map(|i| (i * 37 + 200) as u8).collect();
+    piece("@SYS/blob.bin", 0, &blob[..64]);
+    piece("@SYS/uarts.txt", 0, b"UARTV1\nSERIAL0 TX=0 RX=0\n");
+    piece("@SYS/blob.bin", 64, &blob[64..128]);
+    piece("@SYS/blob.bin", 128, &blob[128..]);
+    piece("@SYS/uarts.txt", 0, b"UARTV1\nSERIAL0 TX=9 RX=4\n");
+    piece("gap.bin", 0, &[1; 64]);
+    piece("gap.bin", 128, &[2; 8]);
+    piece("order.bin", 0, &[3; 64]);
+    piece("order.bin", 0, &[3; 64]);
+    piece("order.bin", 128, &[5; 10]);
+    piece("order.bin", 64, &[4; 64]);
+    w.into_bytes()
+}
+
+fn stored_files_seed_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds/stored-files.bin")
 }
 
 fn seeds() -> Vec<Vec<u8>> {
@@ -123,9 +166,45 @@ fn seeds() -> Vec<Vec<u8>> {
     vec![
         copter[..8192.min(copter.len())].to_vec(),
         copter[copter.len() / 2..(copter.len() / 2 + 8192).min(copter.len())].to_vec(),
+        stored_files_seed(),
         vec![0xA3, 0x95, 0x80],
         Vec::new(),
     ]
+}
+
+/// The seed reaches what it is there for, and the copy the fuzz campaign
+/// starts from is the same log.
+#[test]
+fn the_stored_files_seed_holds_files_and_matches_the_fuzz_seed() {
+    let seed = stored_files_seed();
+    let found = dflog::files::stored(&Log::from_bytes(&seed));
+    let sizes: Vec<(&str, usize, u64)> = found
+        .files
+        .iter()
+        .map(|f| (f.name.as_str(), f.data.len(), f.missing))
+        .collect();
+    assert_eq!(
+        sizes,
+        [
+            ("@SYS/blob.bin", 150, 0),
+            ("@SYS/uarts.txt", 25, 0),
+            ("@SYS/uarts.txt", 25, 0),
+            ("gap.bin", 136, 64),
+            ("order.bin", 138, 0),
+        ]
+    );
+    assert_eq!(found.rejected, 0);
+    assert_eq!(
+        std::fs::read(stored_files_seed_path()).expect("fuzz/seeds/stored-files.bin"),
+        seed,
+        "run the ignored test `write_the_stored_files_seed` to write it again"
+    );
+}
+
+#[test]
+#[ignore = "writes fuzz/seeds/stored-files.bin; run after changing the seed"]
+fn write_the_stored_files_seed() {
+    std::fs::write(stored_files_seed_path(), stored_files_seed()).unwrap();
 }
 
 #[test]

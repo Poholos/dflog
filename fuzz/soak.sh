@@ -23,6 +23,8 @@ for t in $TARGETS; do
     mkdir -p "fuzz/corpus/$t"
     head -c 8192 testdata/copter.bin > "fuzz/corpus/$t/seed1"
     tail -c 8192 testdata/copter-isbd.bin > "fuzz/corpus/$t/seed2"
+    # the SITL logs hold no stored files
+    cp fuzz/seeds/stored-files.bin "fuzz/corpus/$t/seed3"
 done
 
 echo "soak: $TIME seconds per target ($TARGETS), parallel; logs in ~/dflog-soak-<target>.log"

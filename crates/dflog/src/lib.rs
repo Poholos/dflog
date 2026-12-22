@@ -46,6 +46,7 @@ struct ReadmeDoctests;
 
 pub mod access;
 pub mod columns;
+pub mod files;
 #[cfg(feature = "parquet")]
 pub mod parquet;
 pub mod render;

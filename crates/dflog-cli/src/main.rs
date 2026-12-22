@@ -12,13 +12,18 @@
 //!                                            type, or per instance value
 //!                                            with --split-instances (builds
 //!                                            with --features parquet)
+//!   dflog files <log.bin> [out-dir]          the files the autopilot stored
+//!                                            in the log: listed, or written
+//!                                            into out-dir
 //! ```
 
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use dflog::files::StoredFile;
 use dflog::{Log, ScanStats, Source, columns, render};
 
 /// Restores the default SIGPIPE disposition so `dflog info x | head` dies
@@ -45,6 +50,8 @@ fn main() -> ExitCode {
         [cmd, log, type_name, fields] if cmd == "dump" => dump(Path::new(log), type_name, fields),
         [cmd, log, out] if cmd == "convert" => convert(Path::new(log), Path::new(out)),
         [cmd, rest @ ..] if cmd == "parquet" => parquet(rest),
+        [cmd, log] if cmd == "files" => files(Path::new(log), None),
+        [cmd, log, out] if cmd == "files" => files(Path::new(log), Some(Path::new(out))),
         _ => {
             eprintln!("usage: dflog info <log.bin>");
             eprintln!("       dflog dump <log.bin> <TYPE> <FIELD1,FIELD2,...>");
@@ -52,6 +59,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "       dflog parquet <log.bin> <out-dir> [TYPE1,TYPE2,...] [--split-instances]"
             );
+            eprintln!("       dflog files <log.bin> [out-dir]");
             return ExitCode::from(2);
         }
     };
@@ -202,4 +210,252 @@ fn convert(path: &Path, out_path: &Path) -> Result<(), String> {
     }
     eprintln!();
     Ok(())
+}
+
+/// List the files stored in the log, or with `out_dir` write them there.
+/// Standard output takes one line per copy of a file: its size, then its
+/// name, or the path written under `out_dir`. A copy equal to an earlier
+/// one of the same name is listed and not written again.
+///
+/// A file that cannot be written is reported and the others still are:
+/// a log can hold a name that is a file and also the folder of another.
+/// The command then fails once it is through.
+fn files(path: &Path, out_dir: Option<&Path>) -> Result<(), String> {
+    let log = open(path)?;
+    let found = dflog::files::stored(&log);
+    // with every record damaged, the count at the end says it all
+    if found.files.is_empty() && found.rejected == 0 {
+        eprintln!("no files are stored in this log");
+    }
+    let mut taken = Taken::default();
+    let mut seen = HashSet::new();
+    let (mut written, mut repeats, mut failed) = (0, 0, 0);
+    for file in &found.files {
+        let copy = (file.name.as_str(), file.data.as_slice());
+        let repeat = !seen.insert(copy);
+        let mut line = format!("{:>9}  ", file.data.len());
+        match out_dir {
+            Some(_) if repeat => {
+                repeats += 1;
+                continue;
+            }
+            Some(dir) => {
+                let relative = free_path(&file.name, &mut taken);
+                if let Err(message) = write_file(&dir.join(&relative), file) {
+                    eprintln!("dflog: {message}");
+                    failed += 1;
+                    // not written, so an equal copy later is not a repeat
+                    seen.remove(&copy);
+                    continue;
+                }
+                written += 1;
+                line.push_str(&relative.display().to_string().replace('\\', "/"));
+            }
+            None => {
+                line.push_str(&printable(&file.name));
+                if repeat {
+                    line.push_str("  (same as an earlier copy)");
+                }
+            }
+        }
+        if file.missing > 0 {
+            println!(
+                "{line}  ({} bytes missing, zeros in their place)",
+                file.missing
+            );
+        } else {
+            println!("{line}");
+        }
+    }
+    if let Some(dir) = out_dir.filter(|_| !found.files.is_empty()) {
+        eprint!("{written} files in {}", dir.display());
+        if repeats > 0 {
+            eprint!(", unchanged copies left out: {repeats}");
+        }
+        eprintln!();
+    }
+    if found.rejected > 0 {
+        eprintln!("damaged FILE records left out: {}", found.rejected);
+    }
+    if failed > 0 {
+        return Err(format!("files not written: {failed}"));
+    }
+    Ok(())
+}
+
+fn write_file(path: &Path, file: &StoredFile) -> Result<(), String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(failed)?;
+    }
+    std::fs::write(path, &file.data).map_err(failed)
+}
+
+/// A logged file name as text for a terminal: control characters as `?`.
+fn printable(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// The paths given out under the output folder, in lower case, since
+/// Windows and macOS take `A.txt` and `a.txt` for one file.
+#[derive(Default)]
+struct Taken {
+    paths: HashSet<String>,
+    /// How many copies each path has been asked for, so the next copy's
+    /// number is known without trying every one before it.
+    copies: HashMap<String, usize>,
+}
+
+/// A path under the output folder for a file logged as `name`, one that no
+/// earlier file took: `uarts.txt`, then `uarts.2.txt`, `uarts.3.txt`.
+fn free_path(name: &str, taken: &mut Taken) -> PathBuf {
+    let base = safe_path(name);
+    let key = base.to_string_lossy().to_lowercase();
+    let copy = taken.copies.entry(key).or_insert(0);
+    loop {
+        *copy += 1;
+        let path = if *copy == 1 {
+            base.clone()
+        } else {
+            let stem = base.file_stem().unwrap_or_default().to_string_lossy();
+            base.with_file_name(match base.extension() {
+                Some(extension) => format!("{stem}.{copy}.{}", extension.to_string_lossy()),
+                None => format!("{stem}.{copy}"),
+            })
+        };
+        // a number can be taken too: by a file logged under that very name
+        if taken.paths.insert(path.to_string_lossy().to_lowercase()) {
+            return path;
+        }
+    }
+}
+
+/// A logged file name as a relative path that stays inside the folder it
+/// is joined to and that every system can create. The name's folders are
+/// kept: `@SYS/uarts.txt` is `uarts.txt` in a folder `@SYS`. The same on
+/// every system, so one log gives the same paths everywhere.
+///
+/// A name comes from the log, which may be damaged or hostile: `..` and
+/// empty components are dropped, so no path climbs out or starts at a
+/// root, and what Windows refuses in a name is replaced by `_`.
+fn safe_path(name: &str) -> PathBuf {
+    let path: PathBuf = name
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && part.chars().any(|c| c != '.'))
+        .map(safe_component)
+        .collect();
+    if path.as_os_str().is_empty() {
+        PathBuf::from("unnamed")
+    } else {
+        path
+    }
+}
+
+/// One component of a logged name as a file name Windows accepts, the
+/// strictest of the systems: none of its reserved characters, no control
+/// character, no dot or space at the end, and not a device name.
+fn safe_component(part: &str) -> String {
+    const DEVICES: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let mut out: String = part
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    if out.ends_with(['.', ' ']) {
+        out.pop();
+        out.push('_');
+    }
+    // a device name stays one with an extension: `NUL.txt` is the device
+    let stem = out.split('.').next().unwrap_or_default();
+    if DEVICES
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case(stem.trim_end()))
+    {
+        out.insert(0, '_');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn safe(name: &str) -> String {
+        safe_path(name).to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn a_logged_name_keeps_its_folders_and_stays_inside_the_output_folder() {
+        assert_eq!(safe("@SYS/uarts.txt"), "@SYS/uarts.txt");
+        assert_eq!(safe("@ROMFS/hwdef.dat"), "@ROMFS/hwdef.dat");
+        assert_eq!(safe("defaults.parm"), "defaults.parm");
+        // nothing climbs out or starts at a root
+        assert_eq!(safe("../../etc/passwd"), "etc/passwd");
+        assert_eq!(safe("/etc/passwd"), "etc/passwd");
+        assert_eq!(safe("\\\\server\\share"), "server/share");
+        assert_eq!(safe("C:\\x.txt"), "C_/x.txt");
+        assert_eq!(safe("a/./.../b"), "a/b");
+        assert_eq!(safe(""), "unnamed");
+        assert_eq!(safe("../.."), "unnamed");
+        for name in [
+            "../../etc/passwd",
+            "/etc/passwd",
+            "C:\\x.txt",
+            "..",
+            "a/../b",
+        ] {
+            let path = safe_path(name);
+            assert!(path.is_relative(), "{name}");
+            assert!(
+                path.components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_logged_name_becomes_one_that_windows_accepts() {
+        assert_eq!(safe("a<b>c:d\"e|f?g*h"), "a_b_c_d_e_f_g_h");
+        assert_eq!(safe("tab\there"), "tab_here");
+        assert_eq!(safe("dot."), "dot_");
+        assert_eq!(safe("space "), "space_");
+        assert_eq!(safe("NUL"), "_NUL");
+        assert_eq!(safe("nul.txt"), "_nul.txt");
+        assert_eq!(safe("@SYS/com1"), "@SYS/_com1");
+        assert_eq!(safe("NULL.txt"), "NULL.txt");
+    }
+
+    #[test]
+    fn a_name_taken_gets_a_number_before_its_extension() {
+        let mut taken = Taken::default();
+        let mut next = |name: &str| {
+            free_path(name, &mut taken)
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        assert_eq!(next("@SYS/uarts.txt"), "@SYS/uarts.txt");
+        assert_eq!(next("@SYS/uarts.txt"), "@SYS/uarts.2.txt");
+        assert_eq!(next("@SYS/uarts.txt"), "@SYS/uarts.3.txt");
+        // a system that ignores case takes these for the first
+        assert_eq!(next("@sys/UARTS.TXT"), "@sys/UARTS.4.TXT");
+        // a logged name that is itself a numbered one
+        assert_eq!(next("@SYS/uarts.2.txt"), "@SYS/uarts.2.2.txt");
+        assert_eq!(next("noext"), "noext");
+        assert_eq!(next("noext"), "noext.2");
+        // a number another file took by its own name is passed over
+        assert_eq!(next("@SYS/uarts.txt"), "@SYS/uarts.5.txt");
+        assert_eq!(next("b.3.txt"), "b.3.txt");
+        for expected in ["b.txt", "b.2.txt", "b.4.txt"] {
+            assert_eq!(next("b.txt"), expected);
+        }
+    }
 }

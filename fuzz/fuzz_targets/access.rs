@@ -1,11 +1,11 @@
 #![no_main]
 
 // The general access layer and everything built on it: typed record
-// iteration, GPS time correlation, UNIT/MULT/FMTU metadata, and the
+// iteration, stored files, GPS time correlation, UNIT/MULT/FMTU metadata, and the
 // instance-filtered column path (offset arithmetic driven by untrusted
 // FMTU '#' positions). These surfaces postdate the first fuzz campaign.
 
-use dflog::{Log, columns};
+use dflog::{Log, columns, files};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -14,6 +14,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = record.values();
     }
     let _ = log.record_at(data.len());
+    let _ = files::stored(&log);
     let _ = log.time_base();
     let units = log.units();
 

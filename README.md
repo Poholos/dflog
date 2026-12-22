@@ -51,14 +51,16 @@ the logs and how the times were taken.
 ## Crates
 
 - `crates/dflog` - the library: scan and index, record access, typed
-  columns, text rendering, units, time base, a log writer for fixtures
-  and tools that produce logs, and Parquet export behind the `parquet`
-  feature, which pulls the arrow dependency tree.
+  columns, text rendering, units, time base, the files stored in a log,
+  a log writer for fixtures and tools that produce logs, and Parquet
+  export behind the `parquet` feature, which pulls the arrow dependency
+  tree.
 - `crates/dflog-cli` - the `dflog` binary: `info` (records, types,
   formats), `dump` (numeric columns as CSV), `convert` (the log as text),
-  and `parquet` (one file per message type with line number and UTC
+  `parquet` (one file per message type with line number and UTC
   timestamp columns, or one per instance value with `--split-instances`;
-  built with `--features parquet`).
+  built with `--features parquet`), and `files` (the files the autopilot
+  stored in the log, listed or written out).
 - `crates/dflog-ffi` - `cdylib` with a C ABI for non-Rust hosts. Panics
   never cross the boundary; errors are codes plus a per-thread
   `dflog_last_error` message.

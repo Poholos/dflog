@@ -44,7 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   scan statistics.
 - **Typed access**: every format character decodes, with the format's
   scaling applied to `c`, `C`, `e`, `E` and `L` fields. Files the autopilot
-  stored in the log (`FILE` records) come back as bytes, not text.
+  stored in the log (`FILE` records) come back as bytes, not text, and
+  `dflog::files::stored` puts each file together from its records.
 - **Columns** as `f64`, `int16[32]` sample blocks for `a` fields, and
   filtering by instance (for example one IMU of several).
 - **Units and multipliers** from the log's own `UNIT`, `MULT` and `FMTU`

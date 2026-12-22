@@ -6,7 +6,7 @@ rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "ArduPilot dataflash (.bin) log tool: info, dump, convert, parquet export"
+description = "ArduPilot dataflash (.bin) log tool: info, dump, convert, parquet export, stored files"
 readme = "README.md"
 # The integration tests read the SITL corpus in the repository's testdata
 # folder, which the package does not carry.
